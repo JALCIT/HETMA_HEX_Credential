@@ -1,36 +1,41 @@
 # Security notes
 
+The site and its API are one Cloudflare Worker on one origin (`https://hex-credential.hetma.workers.dev`, later `https://hex.hetma.org`). The database (D1) and certificate store (R2) are reachable only through the Worker, so **every rule is enforced in the Worker's code** (`worker/`), and every rule has an integration test (`tests/integration/`).
+
 ## Sign-in (Mighty OAuth)
 
-- Confidential client, Authorization Code + PKCE (S256), `client_secret_post`, scope `read:userinfo` only.
-- `mighty-auth/start` creates a random `state`, a PKCE verifier and a random nonce. State and verifier are stored server-side (`oauth_transactions`, unreadable by browser roles); the nonce goes in an `HttpOnly; Secure; SameSite=Lax` cookie and only its SHA-256 is stored.
-- `mighty-auth/callback` requires: `iss` equal to `https://community.hetma.org` (RFC 9207), a state that exists, is under 15 minutes old and is deleted as it's read (single use), and the cookie nonce matching the stored hash (binds the callback to the browser that started it).
-- Mighty access/refresh tokens are used once to read `me { id name }`, then revoked. They're never stored or sent to the browser.
-- Accounts are keyed by Mighty member ID (`profiles.mighty_member_id`, unique). No email matching. The internal login email is a placeholder at a `.invalid` domain, so no mail is ever sent.
-- **Login CSRF protection:** before sign-in, the browser tab stores a random `bind` value in sessionStorage and sends only its SHA-256. The callback returns a one-time handoff code (not a session token) in the URL fragment. The tab redeems it at `mighty-auth/redeem` by presenting `bind`; the server checks the hash, deletes the handoff on first use (even a failed one), expires it after 5 minutes, and only then creates a single-use Supabase sign-in token. A sign-in link sent to someone else's browser is useless.
-- **No takeover through look-alike accounts:** if a login already exists for the member's internal email, it's reused only when its `app_metadata` (settable only by the service role) says this function created it for this Mighty member. Supabase email sign-up must be **off** on hosted projects (docs/SETUP.md step 2.6); even so, only Mighty-linked accounts can upload, and sign-up metadata is never used for names.
-- One cookie per sign-in attempt (named from the state), so parallel tabs don't collide.
+- Confidential client, Authorization Code + PKCE (S256), `client_secret_post`, scope `read:userinfo` only. Backend-for-frontend: the browser never sees a Mighty code exchange or a Mighty token.
+- `GET /auth/start` creates a random `state`, PKCE verifier and nonce. State and verifier are stored in `oauth_transactions`; the nonce goes in an `HttpOnly; Secure; SameSite=Lax; Path=/auth` cookie named after the state (parallel tabs don't collide) and only its SHA-256 is stored. Starting sign-in is rate-limited per network address (30 per 10 minutes), so no one can use it up for everyone else.
+- `GET /auth/callback` requires `iss` equal to `https://community.hetma.org` (RFC 9207), a state that exists, is under 15 minutes old and is deleted as it's read (single use), and the cookie nonce matching the stored hash. **Login CSRF:** a callback link replayed into another browser has no nonce cookie and is refused.
+- Mighty access/refresh tokens are used once to read `me { resourceId name }`, then revoked. They're never stored.
+- Accounts are keyed by Mighty member ID only (`users.mighty_member_id`, unique). There is no email, password or sign-up path at all.
+- A fresh session is created on every sign-in (any previous one is deleted). The session cookie is `__Host-hex_session`: random 256-bit token, `HttpOnly; Secure; SameSite=Lax; Path=/`, 30 days. Only its SHA-256 is stored (`sessions`). Signing out deletes it.
+- The first super admin is the member named in `BOOTSTRAP_MIGHTY_ID`, and only while there is no super admin.
 
-## Data
+## API
 
-- RLS on every table. Members read only their own profile, uploads and credential. Staff read all. Anonymous visitors read only active areas/providers and the public credential RPC.
-- Members can read their own profile except the staff note on why uploads were paused (column-level grant).
-- Browser roles can't insert, update or delete profiles, uploads, credentials, staff roles or the audit log. All changes go through definer functions that check `auth.uid()` and staff role, enforce attestation and a Mighty link, validate the file path is in the caller's own folder with a matching extension, confirm the file really exists in storage (hosted), and rate-limit uploads (20 per 10 minutes) and reviews.
-- Staff can't review their own uploads or pause their own uploads. The last super admin can't be removed. `bootstrap_super_admin` can only be run by the database owner.
+- Every route is declared in `worker/index.js` as `public`, `user` or `staff`; handlers re-check finer rules (super admin only, own data only).
+- Every state-changing request must carry an `Origin` header equal to the site's own origin (on top of SameSite cookies). Cross-site requests get 403.
+- All SQL uses bound parameters. Business errors return `{ ok:false, error, message }` without internals; Mighty error details go to the audit log, not to members.
+- Members see only their own profile, uploads and credential, never the staff note on why uploads were paused.
+- Admins can't review or pause their own uploads; super admins can review their own (audited as `self_review`). The last super admin can't be removed (checked inside the same statement, so two demotions at once can't both succeed).
 - Every staff action and every change to areas/providers is written to `audit_log`.
+- D1's free plan allows 50 queries per request: credential re-checks are set-based (a few statements however many members), and badge updates after area changes are capped per request (the hourly job finishes the rest).
 
 ## Files
 
-- Private `certificates` bucket, 10 MB limit, PDF/PNG/JPG only (enforced by the bucket). Paths are `<user id>/<random uuid>.<ext>`; insert only into your own folder and only if uploads aren't paused; read only your own folder or as staff; no update/delete/list.
-- The browser also checks the first bytes of each file (real PDF/PNG/JPEG headers) before uploading.
-- Files open through 5-minute signed URLs. The public credential page never exposes files, emails, Mighty IDs or revoke reasons.
+- R2 bucket `hex-credential-certificates`, private (no public access). Keys are `<user id>/<random uuid>.<pdf|png|jpg>`, chosen by the Worker.
+- Uploads: 10 MB limit (checked on `Content-Length` before storing), PDF/PNG/JPG only, the type must match the file's first bytes (checked on the stored object; mismatches are deleted), 20 per 10 minutes and 60 per day per member, refused when uploads are paused.
+- `GET /api/files/:id` serves a file only to its owner or HETMA staff (others get 404), with its whitelisted type, `nosniff`, `no-store` and a restrictive CSP.
+- The public credential page never exposes files, Mighty IDs, contact details or revoke reasons.
 
 ## Hosting
 
-- Strict CSP in `vercel.json` (`script-src 'self'`, `connect-src` only Supabase, `frame-ancestors 'none'`), HSTS, nosniff, no referrer leakage across origins.
+- Static pages get a strict CSP from `public/_headers` (`script-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`), HSTS, nosniff and a strict referrer policy.
+- Secrets (`MIGHTY_CLIENT_SECRET`, `MIGHTY_ADMIN_API_KEY`) live only in Cloudflare → Worker → Settings → Variables and secrets, entered by the owner. Nothing secret is in the repository.
+- `worker/routes/testhooks.js` (raw SQL for local tests) answers only when `TEST_HOOKS=on` **and** the site address is `http://127.0.0.1`/`localhost` **and** a custom header is present. None of these can be true on Cloudflare.
 
 ## Known risks
 
 - Honor system: a determined member can upload a fake certificate. Mitigations are the attestation, random spot-checks, revocation (which removes the badge) and the audit trail.
-- `mighty-auth/start` refuses new sign-ins above ~300 per minute; `credential-sync` skips calling Mighty when nothing changed in the last minute. Storage uploads themselves aren't rate-limited beyond Supabase's defaults (orphan files are possible but only in the uploader's own folder).
-- Badge sync depends on Mighty's Admin API. Failures are recorded (`badge_error`, audit log) and retryable from Admin → Members.
+- Badge sync depends on Mighty's Admin API. Failures are recorded (`badge_error`, audit log), retried by the hourly job and retryable from Admin → Members.

@@ -1,53 +1,50 @@
 # HEx Credential — project brief for Claude
 
-Read this first in every session. Last updated: 2026-10-20.
+Read this first in every session. Last updated: 2026-12-02.
 
 ## What this is
 
-A standalone **test site** for the HEx Credential. HETMA community members sign in with their Mighty account (community.hetma.org), upload vendor training certificates for each competency area, and earn the HEx Credential: a Mighty badge plus a public credential page. Honor system: uploads count once the member attests they're genuine; admins audit, verify and revoke.
+The HEx Credential site at **https://hex-credential.hetma.workers.dev** (hex.hetma.org later). HETMA community members sign in with their Mighty account (community.hetma.org), upload vendor training certificates for each competency area, and earn the HEx Credential: a Mighty badge plus a public credential page. Honor system: uploads count once the member attests they're genuine; admins audit, verify and revoke.
 
-It's built to move into the **HETMA Event Passport** later (same stack, same conventions: Vite + vanilla JS, Supabase, Vercel, RLS + definer functions, audit log, local Docker-free stack). Keep it that way.
+Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (certificate files), an hourly cron. Moved off Supabase + Vercel in December 2026 (Supabase's free plan kept pausing). The Event Passport is still on Supabase, so merging the two later means porting one of them.
 
-- **Owner:** Dustin Myers. Repo: `JALCIT/HETMA_HEX_Credential`, local folder `HETMA_HEX_Credential` (GitHub Desktop).
+- **Owner:** Dustin Myers. Repo: `JALCIT/HETMA_HEX_Credential`, local folder `HETMA_HEX_Credential` (GitHub Desktop). Dustin's PC can't install Node, so deploys happen on Cloudflare from GitHub (Workers Builds), never from his machine.
 - **Brand:** navy `#143649`, lime `#E0F08A`, Barlow + Barlow Condensed.
 - **Wording:** "credential" / "HEx Credential". Never "certification" or "certified". Vendor documents are "certificates".
-- **Test setup (Oct 20):** Supabase project `hetma-credential-test` (ref `mjjfdqwzxjqtfseamhsg`); Mighty OAuth app "HETMA Credential (test)" (Client ID `_KnqBPqFFhIgohk8Tjboodj6CB29shemC_F6fciCkN4`); Network ID `6821587`; badge "HEx Credential" ID `25410134`. The community has a "HEx Credential" space under Resources.
-- **Mighty facts:** issuer `https://community.hetma.org`; plans General `1736546`, Higher Ed Hub `1819684`; Admin API base `https://api.mn.co/admin/v1/networks/{network}`.
+- **Cloudflare:** account "Community@hetma.org's Account" (`86c34e4861792260a1edd7f2d3cc21f0`; also holds the hetma.org zone and the `hetma.workers.dev` subdomain with other HETMA Workers). Dustin signs in as regionalgroups@hetma.org, a super admin there. **Never change account-level settings (workers.dev subdomain, members, billing) without asking.** Worker `hex-credential`, D1 `hex-credential` (`10e67e7c-337c-429b-b099-ef096f0788b2`), R2 bucket `hex-credential-certificates` (all in `wrangler.jsonc`).
+- **hetma.org DNS (Dec 2026):** the zone was added to Cloudflare under *Community@hetma.org's Account* on Nov 20 but is still `initializing` (nameservers at GoDaddy). Its imported records are missing `community.hetma.org` (Mighty) and proxy the Microsoft 365 records (autodiscover, msoid, lyncdiscover, sip), which must be DNS-only. Fix both before switching nameservers. The zone is in the same account as the Worker, so hex.hetma.org only needs the zone to become active.
+- **Mighty:** OAuth app "HETMA Credential (test)" (Client ID `_KnqBPqFFhIgohk8Tjboodj6CB29shemC_F6fciCkN4`, redirect `https://hex-credential.hetma.workers.dev/auth/callback`); Network ID `6821587`; badge "HEx Credential" ID `25410134`; issuer `https://community.hetma.org`; plans General `1736546`, Higher Ed Hub `1819684`; Admin API base `https://api.mn.co/admin/v1/networks/{network}`. Sign-in identity is GraphQL `me { resourceId }` (`id` is a Relay global ID; `resourceId` is the Admin API member ID). Dustin is member `10023397` (`BOOTSTRAP_MIGHTY_ID`).
 
 ## Ground rules (non-negotiable)
 
-1. **Never** ask for, print, commit or paste secrets: Supabase service-role key, DB password, Mighty client secret, Mighty Admin API key. Secrets live only in Supabase → Edge Functions → Secrets. The browser gets only the public URL + anon key.
-2. **Authorization lives in the database.** RLS on every table; every trusted write is a `SECURITY DEFINER` function with `set search_path = ''` that re-checks the caller. A hidden button is never the only protection.
-3. **Mighty tokens never reach the browser.** `mighty-auth` is a backend-for-frontend: it owns state, the PKCE verifier and the code exchange, revokes Mighty tokens after reading `me`, and leaves a one-time handoff code that only the starting tab (holding a `bind` value in sessionStorage) can redeem at `/mighty-auth/redeem` for a Supabase sign-in token. Never add an endpoint that accepts a Mighty authorization `code` from the browser (Mighty's documented "token proxy" anti-pattern).
-4. **Never link accounts by email.** Accounts are keyed by Mighty member ID only. Only accounts with a Mighty link can upload. Email/password sign-up must stay OFF on hosted projects.
-5. **Every staff action is audited** (`private.audit(...)`); areas/providers have the `audit_changes` trigger.
-6. **Database changes = a new migration** in `supabase/migrations/` (`YYYYMMDDHHMM00_name.sql`, next number). Never edit an applied migration. Re-grant execute on any new function explicitly (the RPC migration revokes everything by default). Then regenerate `supabase/setup-all-migrations.sql`:
-   ```bash
-   { printf -- "-- HEx Credential: complete database setup (all migrations, in order).\n-- Paste into Supabase -> SQL Editor -> Run, ONCE on a new, empty project. No demo data, no secrets.\n-- Then paste supabase/seed.sql for the starting list of competency areas and providers.\n\n"; for f in supabase/migrations/*.sql; do echo "-- ===== $(basename $f) ====="; cat "$f"; echo; done; } > supabase/setup-all-migrations.sql
-   ```
-7. Business errors return `{ ok:false, error, message }` instead of raising.
-8. Ask the owner before anything destructive on the hosted project.
+1. **Never** ask for, print, commit or paste secrets (`MIGHTY_CLIENT_SECRET`, `MIGHTY_ADMIN_API_KEY`, Cloudflare tokens). They live only in Cloudflare → Worker → Settings → Variables and secrets, entered by the owner.
+2. **Authorization lives in the Worker.** Every route in `worker/index.js` is `public`, `user` or `staff`; handlers re-check finer rules. A hidden button is never the only protection. Every new rule gets an integration test.
+3. **Mighty tokens never reach the browser.** The Worker owns state, PKCE verifier and code exchange, revokes Mighty tokens after reading `me`, and sets its own session cookie. Never add an endpoint that accepts a Mighty authorization `code` from the browser ("token proxy" anti-pattern).
+4. **Accounts are keyed by Mighty member ID only.** No email, no passwords, no other sign-up.
+5. **Every staff action is audited** (`worker/lib/audit.js`), including area/provider changes.
+6. **Database changes = a new migration** in `migrations/` (`NNNN_name.sql`, next number). Never edit an applied migration. Deploys apply migrations automatically (`wrangler d1 migrations apply --remote`).
+7. **Stay within D1's free-plan limit of 50 queries per request**: set-based SQL, `db.batch`, no per-member loops in a request (the hourly job can catch up).
+8. State-changing API requests must be same-origin (checked in `worker/index.js`). Business errors return `{ ok:false, error, message }`.
+9. Ask the owner before anything destructive on Cloudflare.
 
 ## Layout
 
-- `src/main.js` router + sign-in page · `src/shell.js` frame · `src/api.js` Supabase calls
-- `src/pages/member.js`, `admin.js`, `public.js` · `src/lib/credential.js` (pure, unit tested) · `src/lib/dom.js` (from the Passport)
-- `supabase/migrations/` schema (`...0100`), RPCs (`...0200`), storage bucket + policies (`...0300`, skipped locally), super-admin self-review + area/provider delete + credential re-check (`...0400`), area code optional and unused in the UI (`...0500`) · `supabase/seed.sql` starting areas/providers
-- `supabase/functions/_shared/mighty.js` all Edge Function logic (web-standard JS, runs on Deno and Node) · `mighty-auth/index.ts`, `credential-sync/index.ts` thin Deno entrypoints · `supabase/config.toml` (`mighty-auth` has `verify_jwt = false`)
-- `dev/local-stack/` GoTrue + PostgREST + `services.mjs` (local Edge Functions runner + Storage stand-in) + `mock-mighty.mjs` + `proxy.mjs` on :54321 + `seed-users.mjs`
+- `worker/index.js` routes + hourly job · `worker/lib/` (`mighty.js` sign-in/tier/badge, `session.js`, `credential.js` completion, `audit.js`, `ratelimit.js`, `util.js`) · `worker/routes/` (`member.js`, `public.js`, `admin.js`, `testhooks.js` local-only)
+- `migrations/0001_initial.sql` schema · `0002_starting_areas.sql` placeholder areas/providers
+- `src/main.js` router + sign-in page · `src/shell.js` · `src/api.js` fetch calls · `src/pages/` member, admin, public · `src/lib/credential.js` (pure, unit tested)
+- `public/_headers` CSP and security headers for the pages
+- `dev/start.sh` local stack (wrangler dev + `dev/mock-mighty.mjs` + `dev/seed-demo.mjs`), `dev/signin.mjs` shared sign-in driver
 
 ## Working on it
 
 ```bash
-npm install && npm run stack:install
-npm run stack:start          # resets the local DB every run
-npm run dev
-npm test && npm run test:integration && npm run test:e2e   # 12 unit, 38 integration, 7 e2e
+npm install
+npm run stack:start      # fresh local D1/R2 + Worker on :8787 + mock Mighty + demo members
+npm test && npm run test:integration && npm run stack:start && npm run test:e2e   # 13 unit, 39 integration, 7 e2e
 ```
-Run `stack:start` before integration tests and again before e2e. Add tests for every new rule or screen. Check Edge Functions with `deno check supabase/functions/*/index.ts` when they change.
+Run `stack:start` before integration tests and again before e2e. `stack:start` prints "Worker didn't start" if the port is taken; run `npm run stack:stop` first.
 
 ## Open items
 
-- Confirm on real Mighty: `me.id` from sign-in = Admin API `member_id`; badge list response shape; join page honours `from=`.
-- Not built: Mighty webhooks for tier changes, nightly expiry job, PDF credential or email, embedding in Mighty (would need `frame-ancestors` and a popup sign-in, since Mighty's authorize page can't be framed).
-- Later: merge into the Event Passport (shared `profiles`/`staff_roles`, Passport's role names, one Supabase project).
+- Confirm on real Mighty: Dustin's account shows no tier (likely: hosts aren't on a plan; sign-in logs the plan IDs); join page honours `from=`.
+- Not built: Mighty webhooks for tier changes, PDF credential or email, embedding in Mighty (would need `frame-ancestors` and a popup sign-in).

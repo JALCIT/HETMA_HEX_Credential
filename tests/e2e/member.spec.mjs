@@ -17,6 +17,12 @@ test('a member signs in with Mighty, uploads the missing areas and earns the cre
   await dialog.getByRole('button', { name: 'Cancel' }).click();
 
   await uploadArea(page, 'Digital signage');
+  // View opens the certificate in a new tab and leaves this page where it is.
+  const [file] = await Promise.all([page.context().waitForEvent('page'), areaRow(page, 'Digital signage').getByRole('button', { name: 'View' }).click()]);
+  await file.waitForLoadState();
+  expect(file.url()).toMatch(/\/api\/files\/[0-9a-f-]{36}$/);
+  expect(page.url()).toMatch(/#\/me/);
+  await file.close();
   await uploadArea(page, 'AV design & standards');
   await expect(page.getByRole('heading', { name: '1 area left to your HEx Credential' })).toBeVisible();
   await uploadArea(page, 'Accessibility & ADA compliance');

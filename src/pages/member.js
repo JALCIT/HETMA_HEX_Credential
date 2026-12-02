@@ -1,8 +1,8 @@
 // Member dashboard: progress across competency areas, uploads, credential link.
-import { loadMe, uploadCertificate, fileUrl, rpc, syncBadge } from '../api.js';
+import { loadMe, submitCertificate, fileUrl } from '../api.js';
 import { shell } from '../shell.js';
 import { esc, icon, toast, openModal, closeModal, busy } from '../lib/dom.js';
-import { openSigned } from '../lib/open.js';
+import { openFile } from '../lib/open.js';
 import { areaStatus, progress, fmtDate, checkFile, today, credentialId } from '../lib/credential.js';
 
 const LABEL = { none: 'Not started', uploaded: 'Uploaded', verified: 'Verified by HETMA', expired: 'Expired', revoked: 'Revoked by HETMA' };
@@ -16,14 +16,12 @@ function ring(done, total) {
     <text x="46" y="52" text-anchor="middle">${done}/${total}</text></svg>`;
 }
 
-export async function renderMember(user, params) {
-  const main = shell('<p class="loading">Loading your progress…</p>', { user });
+export async function renderMember(session, params) {
+  const user = session.user;
+  const main = shell('<p class="loading">Loading your progress…</p>', { user, role: session.role });
   let me;
   try {
-    // Re-check completion first (an upload may have expired since the last visit).
-    const r = await rpc('refresh_my_credential').catch(() => null);
-    if (r?.credential_changed) syncBadge();
-    me = await loadMe(user.id);
+    me = await loadMe(); // the server re-checks the credential first (an upload may have expired)
   } catch (e) { main.innerHTML = `<div class="notice error">${esc(e.message)}</div>`; return; }
   // Re-render with the role known (shows the Admin link for staff).
   const page = shell('', { user, role: me.role });
@@ -74,9 +72,7 @@ function draw(page, user, me, params) {
     catch { const r = document.createRange(); r.selectNodeContents(page.querySelector('#cred-url')); getSelection().removeAllRanges(); getSelection().addRange(r); toast('Press Ctrl+C to copy the selected link.'); }
   });
   page.querySelectorAll('[data-upload]').forEach(b => b.addEventListener('click', () => openUpload(user, me, b.dataset.upload, () => refresh(page, user))));
-  page.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => busy(b, async () => {
-    try { await openSigned(() => fileUrl(b.dataset.view)); } catch (e) { toast(e.message, 'error'); }
-  }, 'Opening…')));
+  page.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => openFile(fileUrl(b.dataset.view))));
 }
 
 function areaRow(area, submissions, profile) {
@@ -92,13 +88,13 @@ function areaRow(area, submissions, profile) {
     </div>
     <div class="area-actions">
       <span class="chip s-${status}">${LABEL[status]}</span>
-      ${s && status !== 'revoked' ? `<button class="btn small ghost" type="button" data-view="${esc(s.file_path)}">${icon('eye')}View</button>` : ''}
+      ${s && status !== 'revoked' ? `<button class="btn small ghost" type="button" data-view="${esc(s.id)}">${icon('eye')}View</button>` : ''}
       ${canUpload ? `<button class="btn small primary" type="button" data-upload="${esc(area.id)}">${icon('upload')}${status === 'none' ? 'Upload' : 'Upload again'}</button>` : ''}
     </div></li>`;
 }
 
 async function refresh(page, user) {
-  const me = await loadMe(user.id);
+  const me = await loadMe();
   draw(page, user, me, new URLSearchParams());
 }
 
@@ -139,19 +135,16 @@ function openUpload(user, me, areaId, done) {
       if (!form.completion.value) return showErr('Add the date you completed the training.');
       if (!form.attest.checked) return showErr('Tick the statement to confirm the certificate is genuine.');
       try {
-        const path = await uploadCertificate(user.id, file);
-        const r = await rpc('submit_certificate', {
-          p_area_id: areaId,
-          p_provider_id: form.provider.value === 'other' ? null : form.provider.value,
-          p_provider_other: form.provider.value === 'other' ? form.other.value.trim() : null,
-          p_completion_date: form.completion.value, p_expires_on: form.expires.value || null,
-          p_file_path: path, p_file_name: file.name.slice(0, 200), p_file_type: file.type, p_attested: true,
+        const r = await submitCertificate(file, {
+          area_id: areaId,
+          provider_id: form.provider.value === 'other' ? null : form.provider.value,
+          provider_other: form.provider.value === 'other' ? form.other.value.trim() : null,
+          completion_date: form.completion.value, expires_on: form.expires.value || null,
         });
         if (!r.ok) return showErr(r.message);
         closeModal();
         if (r.credential_changed && r.credential_status === 'active') {
           toast('All areas done. You’ve earned the HEx Credential!');
-          syncBadge();
         } else toast(`${area.name} is done. It counts toward your credential now.`);
         done();
       } catch (e2) { showErr(e2.message); }

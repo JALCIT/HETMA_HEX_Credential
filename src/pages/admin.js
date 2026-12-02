@@ -1,9 +1,9 @@
-// Admin workspace for HETMA staff. Every action here is re-checked by the database
-// (definer functions + RLS); hiding a button is never the only protection.
-import { supabase, q, rpc, fileUrl, syncBadge } from '../api.js';
+// Admin workspace for HETMA staff. Every action here is re-checked by the Worker
+// (worker/routes/admin.js); hiding a button is never the only protection.
+import { admin, fileUrl } from '../api.js';
 import { shell, go } from '../shell.js';
 import { esc, icon, toast, openModal, closeModal, busy } from '../lib/dom.js';
-import { openSigned } from '../lib/open.js';
+import { openFile } from '../lib/open.js';
 import { fmtDate } from '../lib/credential.js';
 
 const TABS = [
@@ -14,10 +14,10 @@ const CRED = { active: 'Active', inactive: 'No longer active', none: 'In progres
 const state = { filter: 'unverified', search: '', memberSearch: '' };
 let me = null;
 
-export async function renderAdmin(user, tab) {
-  const roleRow = await q(supabase.from('staff_roles').select('role').eq('user_id', user.id).maybeSingle()).catch(() => null);
-  if (!roleRow) { go('/me'); return; }
-  me = { id: user.id, role: roleRow.role };
+export async function renderAdmin(session, tab) {
+  const user = session.user;
+  if (!session.role) { go('/me'); return; }
+  me = { id: user.id, role: session.role };
   if (!TABS.some(([k]) => k === tab)) tab = 'uploads';
   const main = shell(`
     <div class="admin-head"><h1>Admin</h1><p class="fine">Signed in as ${me.role === 'super_admin' ? 'super admin' : 'admin'}. Uploads already count; this is where HETMA spot-checks, verifies and revokes.</p></div>
@@ -34,7 +34,7 @@ const uploadStatus = r => r.status === 'revoked' ? pill('revoked', 'Revoked') : 
 
 // ---------------------------------------------------------------- uploads
 async function uploads(body) {
-  const rows = await rpc('admin_list_submissions', { p_filter: state.filter, p_search: state.search, p_limit: 100, p_offset: 0 });
+  const rows = await admin.uploads({ filter: state.filter, search: state.search });
   const total = rows[0]?.total_count || 0;
   body.innerHTML = `
     <div class="toolbar">
@@ -57,10 +57,9 @@ async function uploads(body) {
   let t;
   body.querySelector('#up-search').addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { state.search = e.target.value; uploads(body).then(() => { const s = body.querySelector('#up-search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }); }, 300); });
   body.querySelector('#spot').addEventListener('click', async () => {
-    const id = await rpc('admin_random_unverified');
-    if (!id) return toast('Nothing left to spot-check.');
-    const [row] = await rpc('admin_list_submissions', { p_filter: 'unverified', p_search: '', p_limit: 200, p_offset: 0 }).then(all => all.filter(r => r.id === id));
-    if (row) reviewUpload(row, () => uploads(body));
+    const row = await admin.randomUpload();
+    if (!row) return toast('Nothing left to spot-check.');
+    reviewUpload(row, () => uploads(body));
   });
   body.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () => reviewUpload(rows.find(r => r.id === b.dataset.open), () => uploads(body))));
 }
@@ -94,13 +93,13 @@ function reviewUpload(r, after) {
       <div class="actions">${blockBtn}
       <button class="btn" type="button" id="rv-restore">Restore upload</button></div>`}`, { wide: true });
   const err = msg => { const e = m.querySelector('#rv-error'); if (e) { e.textContent = msg; e.hidden = !msg; } else toast(msg, 'error'); };
-  m.querySelector('#rv-file').addEventListener('click', () => openSigned(() => fileUrl(r.file_path)).catch(e => toast(e.message, 'error')));
+  m.querySelector('#rv-file').addEventListener('click', () => openFile(fileUrl(r.id)));
   const finish = async (res, msg) => {
     if (!res.ok) return err(res.message);
     closeModal();
     let note = msg;
     if (res.credential_changed) {
-      const s = await syncBadge(r.user_id);
+      const s = res.badge || {};
       note += res.credential_status === 'active'
         ? (s.action === 'badge_added' ? ' Credential restored and the Mighty badge was added back.' : ' Credential restored.')
         : (s.action === 'badge_removed' ? ' Their credential is no longer active and the Mighty badge was removed.' : s.ok ? ' Their credential is no longer active.' : ' Their credential is no longer active, but the Mighty badge couldn’t be removed. Retry from the Members tab.');
@@ -108,19 +107,19 @@ function reviewUpload(r, after) {
     toast(note, res.credential_changed && res.credential_status !== 'active' ? 'ok' : 'ok');
     after();
   };
-  m.querySelector('#rv-verify')?.addEventListener('click', e => busy(e.currentTarget, async () => finish(await rpc('admin_verify_submission', { p_id: r.id }), 'Marked verified.')));
+  m.querySelector('#rv-verify')?.addEventListener('click', e => busy(e.currentTarget, async () => finish(await admin.verify(r.id), 'Marked verified.')));
   m.querySelector('#rv-revoke')?.addEventListener('click', e => busy(e.currentTarget, async () => {
     const reason = m.querySelector('#rv-reason').value.trim();
     if (reason.length < 3) return err('Add a reason so the member knows why.');
-    finish(await rpc('admin_revoke_submission', { p_id: r.id, p_reason: reason }), 'Upload revoked. The member will see your reason.');
+    finish(await admin.revoke(r.id, reason), 'Upload revoked. The member will see your reason.');
   }));
-  m.querySelector('#rv-restore')?.addEventListener('click', e => busy(e.currentTarget, async () => finish(await rpc('admin_restore_submission', { p_id: r.id }), 'Upload restored.')));
+  m.querySelector('#rv-restore')?.addEventListener('click', e => busy(e.currentTarget, async () => finish(await admin.restore(r.id), 'Upload restored.')));
   m.querySelector('#rv-block')?.addEventListener('click', () => blockMember(r.user_id, r.member_name, r.upload_blocked, after));
 }
 
 function blockMember(userId, name, blocked, after) {
   if (blocked) {
-    return rpc('admin_set_upload_block', { p_user_id: userId, p_blocked: false, p_reason: null })
+    return admin.setBlock(userId, false, null)
       .then(r => { if (!r.ok) return toast(r.message, 'error'); closeModal(); toast(`${name || 'Member'} can upload again.`); after(); });
   }
   const m = openModal('Pause uploads', name || 'Member', `
@@ -128,7 +127,7 @@ function blockMember(userId, name, blocked, after) {
     <p class="form-error" id="bl-error" hidden></p>
     <div class="actions"><button class="btn ghost" type="button" data-cancel>Cancel</button><button class="btn danger" type="button" id="bl-go">Pause uploads</button></div>`);
   m.querySelector('#bl-go').addEventListener('click', e => busy(e.currentTarget, async () => {
-    const r = await rpc('admin_set_upload_block', { p_user_id: userId, p_blocked: true, p_reason: m.querySelector('#bl-reason').value });
+    const r = await admin.setBlock(userId, true, m.querySelector('#bl-reason').value);
     if (!r.ok) { const el = m.querySelector('#bl-error'); el.textContent = r.message; el.hidden = false; return; }
     closeModal(); toast('Uploads paused for this member.'); after();
   }));
@@ -136,8 +135,7 @@ function blockMember(userId, name, blocked, after) {
 
 // ---------------------------------------------------------------- members
 async function members(body) {
-  const rows = await rpc('admin_list_members', { p_search: state.memberSearch, p_limit: 100, p_offset: 0 });
-  const required = await q(supabase.from('competency_areas').select('id', { count: 'exact', head: false }).eq('is_active', true).eq('is_required', true));
+  const { rows, required_areas: requiredCount } = await admin.members({ search: state.memberSearch });
   const total = rows[0]?.total_count || 0;
   const badge = r => !r.mighty_member_id ? '<span class="fine">No Mighty link</span>'
     : r.badge_error ? `<span class="chip s-revoked" title="${esc(r.badge_error)}">Sync failed</span>`
@@ -152,7 +150,7 @@ async function members(body) {
         <td><b>${esc(r.full_name || 'Unnamed member')}</b>${r.staff_role ? ` <span class="chip s-none">${r.staff_role === 'super_admin' ? 'Super admin' : 'Admin'}</span>` : ''}
           <div class="fine">${r.mighty_member_id ? `Mighty #${esc(r.mighty_member_id)}` : 'No Mighty link'}${r.last_sign_in_at ? ` · last sign-in ${fmtDate(r.last_sign_in_at)}` : ''}${r.upload_blocked ? ' · <b>uploads paused</b>' : ''}</div></td>
         <td>${esc(TIER[r.membership_tier])}</td>
-        <td class="num">${r.areas_done}/${required.length}</td>
+        <td class="num">${r.areas_done}/${requiredCount}</td>
         <td>${r.credential_status === 'active' ? `<a href="#/c/${esc(r.slug)}">${pill('verified', 'Active')}</a>` : esc(CRED[r.credential_status] || 'In progress')}</td>
         <td>${badge(r)}</td>
         <td class="row-actions">
@@ -162,7 +160,7 @@ async function members(body) {
   let t;
   body.querySelector('#mb-search').addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { state.memberSearch = e.target.value; members(body).then(() => { const s = body.querySelector('#mb-search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }); }, 300); });
   body.querySelectorAll('[data-sync]').forEach(b => b.addEventListener('click', () => busy(b, async () => {
-    const r = await syncBadge(b.dataset.sync);
+    const r = await admin.syncBadge(b.dataset.sync);
     toast(r.ok ? (r.action === 'badge_added' ? 'Badge added in Mighty.' : r.action === 'badge_removed' ? 'Badge removed in Mighty.' : r.skipped ? 'Mighty badge sync isn’t set up yet.' : 'Badge already up to date.') : (r.message || 'Couldn’t reach Mighty.'), r.ok ? 'ok' : 'error');
     members(body);
   }, 'Syncing…')));
@@ -174,11 +172,7 @@ async function members(body) {
 
 // ---------------------------------------------------------------- areas & providers
 async function areas(body) {
-  const [list, providers, links] = await Promise.all([
-    q(supabase.from('competency_areas').select('*').order('sort_order').order('name')),
-    q(supabase.from('providers').select('*').order('name')),
-    q(supabase.from('provider_areas').select('*')),
-  ]);
+  const { areas: list, providers, links } = await admin.areas();
   const provNames = areaId => links.filter(l => l.area_id === areaId).map(l => providers.find(p => p.id === l.provider_id)?.name).filter(Boolean);
   const areaCount = provId => links.filter(l => l.provider_id === provId && list.some(a => a.id === l.area_id && a.is_active)).length;
   const required = list.filter(a => a.is_active && a.is_required).length;
@@ -208,16 +202,12 @@ async function areas(body) {
   body.querySelectorAll('[data-prov]').forEach(b => b.addEventListener('click', () => editProvider(providers.find(p => p.id === b.dataset.prov), reload)));
 }
 
-// Completion depends on the list of areas, so re-check everyone and update the
-// Mighty badge for anyone whose credential changed.
-async function recheckAll() {
-  const r = await rpc('admin_recheck_credentials');
-  if (!r?.ok) return ' Couldn’t re-check credentials; they’ll update when members next sign in.';
-  const ids = r.changed_user_ids || [];
-  if (!ids.length) return '';
-  let failed = 0;
-  for (const id of ids) { const s = await syncBadge(id); if (!s?.ok) failed++; }
-  return ` ${ids.length} member${ids.length === 1 ? '’s' : 's’'} credential changed${failed ? `; ${failed} Mighty badge update${failed === 1 ? '' : 's'} failed (retry from the Members tab)` : ' and Mighty badges were updated'}.`;
+// The server re-checks everyone's credential after any change to the list of areas
+// and updates Mighty badges (up to a few right away; the rest within the hour).
+function recheckNote(rc) {
+  if (!rc || !rc.changed) return '';
+  const who = `${rc.changed} member${rc.changed === 1 ? '’s' : 's’'} credential changed`;
+  return rc.badges_waiting ? ` ${who}; ${rc.badges_waiting} Mighty badge update${rc.badges_waiting === 1 ? '' : 's'} will finish within the hour.` : ` ${who} and Mighty badges were updated.`;
 }
 
 function editArea(a, providers, links, after) {
@@ -245,19 +235,12 @@ function editArea(a, providers, links, after) {
     e.preventDefault();
     busy(form.querySelector('button[type=submit]'), async () => {
       const values = { name: form.name.value.trim(), description: form.description.value.trim() || null, sort_order: Number(form.order.value) || 0, is_required: form.required.checked, is_active: form.active.checked };
+      values.provider_ids = [...form.querySelectorAll('input[name=prov]:checked')].map(i => i.value);
       try {
-        let id = a?.id;
-        if (a) await q(supabase.from('competency_areas').update(values).eq('id', a.id));
-        else id = (await q(supabase.from('competency_areas').insert(values).select('id').single())).id;
-        const want = new Set([...form.querySelectorAll('input[name=prov]:checked')].map(i => i.value));
-        const add = [...want].filter(p => !chosen.has(p)).map(provider_id => ({ provider_id, area_id: id }));
-        const remove = [...chosen].filter(p => !want.has(p));
-        if (add.length) await q(supabase.from('provider_areas').insert(add));
-        if (remove.length) await q(supabase.from('provider_areas').delete().eq('area_id', id).in('provider_id', remove));
-        const affects = !a || a.is_required !== values.is_required || a.is_active !== values.is_active;
-        const note = affects ? await recheckAll() : '';
-        closeModal(); toast('Saved.' + note); after();
-      } catch (err) { showErr(err.code === '23514' ? 'Enter a name for the area.' : err.message); }
+        const r = a ? await admin.updateArea(a.id, values) : await admin.createArea(values);
+        if (!r.ok) return showErr(r.message);
+        closeModal(); toast('Saved.' + recheckNote(r.recheck)); after();
+      } catch (err) { showErr(err.message); }
     });
   });
   form.querySelector('#ar-delete')?.addEventListener('click', ev => {
@@ -267,9 +250,10 @@ function editArea(a, providers, links, after) {
       return showErr(`Delete “${a.name}”? If members have already uploaded certificates for it, it will be hidden instead, so their records and files are kept.`);
     }
     busy(btn, async () => {
-      const r = await rpc('admin_delete_area', { p_id: a.id });
+      let r;
+      try { r = await admin.deleteArea(a.id); } catch (err) { return showErr(err.message); }
       if (!r.ok) return showErr(r.message);
-      const note = await recheckAll();
+      const note = recheckNote(r.recheck);
       closeModal();
       toast((r.result === 'deleted' ? `${a.name} was deleted.` : `${a.name} has uploads, so it was hidden instead of deleted. It no longer counts toward the credential.`) + note);
       after();
@@ -289,16 +273,15 @@ function editProvider(p, after) {
       <button type="button" class="btn ghost" data-cancel>Cancel</button><button type="submit" class="btn primary">${p ? 'Save' : 'Add'}</button></div></form>`);
   const form = m.querySelector('#pv-form');
   const showErr = msg => { const el = form.querySelector('#pv-error'); el.textContent = msg; el.hidden = !msg; };
-  const friendly = err => err.code === '23505' ? 'There’s already a provider with that name.' : err.code === '23514' ? 'Enter a name, and a website starting with https:// (or leave it blank).' : err.message;
   form.addEventListener('submit', e => {
     e.preventDefault();
     busy(form.querySelector('button[type=submit]'), async () => {
       const values = { name: form.name.value.trim(), website_url: form.url.value.trim() || null };
       try {
-        if (p) await q(supabase.from('providers').update({ ...values, is_active: form.active.checked }).eq('id', p.id));
-        else await q(supabase.from('providers').insert(values));
+        const r = p ? await admin.updateProvider(p.id, { ...values, is_active: form.active.checked }) : await admin.createProvider(values);
+        if (!r.ok) return showErr(r.message);
         closeModal(); toast(p ? 'Saved.' : 'Provider added.'); after();
-      } catch (err) { showErr(friendly(err)); }
+      } catch (err) { showErr(err.message); }
     });
   });
   form.querySelector('#pv-delete')?.addEventListener('click', ev => {
@@ -308,7 +291,8 @@ function editProvider(p, after) {
       return showErr(`Delete “${p.name}”? If members have uploaded certificates from it, it will be hidden instead, so their records keep the provider’s name.`);
     }
     busy(btn, async () => {
-      const r = await rpc('admin_delete_provider', { p_id: p.id });
+      let r;
+      try { r = await admin.deleteProvider(p.id); } catch (err) { return showErr(err.message); }
       if (!r.ok) return showErr(r.message);
       closeModal();
       toast(r.result === 'deleted' ? `${p.name} was deleted.` : `${p.name} has uploads, so it was hidden instead of deleted.`);
@@ -319,7 +303,7 @@ function editProvider(p, after) {
 
 // ---------------------------------------------------------------- team
 async function team(body) {
-  const staff = await rpc('admin_list_members', { p_search: '', p_limit: 200, p_offset: 0 }).then(r => r.filter(x => x.staff_role));
+  const staff = (await admin.members({ search: '', limit: 200 })).rows.filter(x => x.staff_role);
   const isSuper = me.role === 'super_admin';
   body.innerHTML = `
     <p class="fine">Admins review uploads and manage areas. Super admins can also manage this team. People must sign in to this site once before you can add them.</p>
@@ -330,7 +314,10 @@ async function team(body) {
         <td>${isSuper ? `<button class="btn small ghost" type="button" data-remove="${esc(s.user_id)}">Remove</button>` : ''}</td></tr>`).join('')}
     </tbody></table></div>`;
   if (!isSuper) return;
-  const set = async (uid, role) => { const r = await rpc('admin_set_role', { p_user_id: uid, p_role: role }); toast(r.ok ? 'Team updated.' : r.message, r.ok ? 'ok' : 'error'); team(body); };
+  const set = async (uid, role) => {
+    const r = await admin.setRole(uid, role).catch(e => ({ ok: false, message: e.message }));
+    toast(r.ok ? 'Team updated.' : r.message, r.ok ? 'ok' : 'error'); team(body);
+  };
   body.querySelectorAll('[data-role]').forEach(s => s.addEventListener('change', () => set(s.dataset.role, s.value)));
   body.querySelectorAll('[data-remove]').forEach(b => b.addEventListener('click', () => set(b.dataset.remove, null)));
   let t;
@@ -340,7 +327,7 @@ async function team(body) {
       const term = e.target.value.trim();
       const box = body.querySelector('#tm-results');
       if (term.length < 2) { box.innerHTML = ''; return; }
-      const found = (await rpc('admin_list_members', { p_search: term, p_limit: 8, p_offset: 0 })).filter(x => !x.staff_role);
+      const found = (await admin.members({ search: term, limit: 8 })).rows.filter(x => !x.staff_role);
       box.innerHTML = found.length ? found.map(f => `<div class="result"><span><b>${esc(f.full_name || 'Unnamed')}</b> <span class="fine">${f.mighty_member_id ? `Mighty #${esc(f.mighty_member_id)}` : ''} · ${esc(TIER[f.membership_tier])}</span></span><button class="btn small" type="button" data-add="${esc(f.user_id)}">Make admin</button></div>`).join('') : '<p class="fine">No matching members who aren’t already on the team.</p>';
       box.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => set(b.dataset.add, 'admin')));
     }, 300);
@@ -354,16 +341,21 @@ const ACTION = {
   credential_earned: 'Credential earned', credential_ended: 'Credential no longer active', account_created: 'Account created (first sign-in)',
   badge_added: 'Mighty badge added', badge_removed: 'Mighty badge removed', badge_sync_failed: 'Mighty badge sync failed',
   tier_lookup_failed: 'Couldn’t read membership tier from Mighty', bootstrap_super_admin: 'First super admin set',
+  signin_token_exchange_failed: 'A sign-in was refused by Mighty',
+  insert_competency_areas: 'Added an area', update_competency_areas: 'Edited an area', delete_competency_areas: 'Deleted an area',
+  insert_providers: 'Added a provider', update_providers: 'Edited a provider', delete_providers: 'Deleted a provider',
+  insert_provider_areas: 'Linked a provider to an area', delete_provider_areas: 'Unlinked a provider from an area',
 };
 async function audit(body) {
-  const rows = await q(supabase.from('audit_log').select('*').order('id', { ascending: false }).limit(150));
-  const ids = [...new Set(rows.flatMap(r => [r.actor, r.target_user]).filter(Boolean))];
-  const people = ids.length ? await q(supabase.from('profiles').select('id, full_name').in('id', ids)) : [];
-  const who = id => !id ? 'System' : esc(people.find(p => p.id === id)?.full_name || 'Unknown');
-  const detail = r => r.details?.reason ? `“${esc(r.details.reason)}”` : r.action === 'set_role' ? `${esc(r.details?.from || 'none')} → ${esc(r.details?.to || 'none')}` : r.target_type && r.target_type !== 'system' && r.target_type !== 'submission' && r.target_type !== 'profile' && r.target_type !== 'credential' ? esc(Object.keys(r.details || {}).join(', ')) : '';
+  const rows = await admin.audit();
+  const who = (id, name) => !id ? 'System' : esc(name || 'Unknown');
+  const FIELD = { name: 'name', description: 'description', sort_order: 'position', is_required: 'required', is_active: 'active', website_url: 'website' };
+  const detail = r => typeof r.details?.name === 'string' ? esc(r.details.name)
+    : r.action.startsWith('update_') ? esc(Object.keys(r.details || {}).map(k => FIELD[k] || k).join(', '))
+    : r.details?.reason ? `“${esc(r.details.reason)}”` : r.action === 'set_role' ? `${esc(r.details?.from || 'none')} → ${esc(r.details?.to || 'none')}` : r.target_type && r.target_type !== 'system' && r.target_type !== 'submission' && r.target_type !== 'profile' && r.target_type !== 'credential' ? esc(Object.keys(r.details || {}).join(', ')) : '';
   body.innerHTML = `<p class="fine">The latest 150 entries. Every staff action and every change to areas or providers is recorded.</p>
     <div class="table-wrap"><table class="data"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Member</th><th>Details</th></tr></thead><tbody>
     ${rows.map(r => `<tr><td class="num">${new Date(r.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td>
-      <td>${who(r.actor)}</td><td>${esc(ACTION[r.action] || r.action.replace(/_/g, ' '))}</td><td>${r.target_user ? who(r.target_user) : ''}</td><td class="fine">${detail(r)}</td></tr>`).join('')}
+      <td>${who(r.actor, r.actor_name)}</td><td>${esc(ACTION[r.action] || r.action.replace(/_/g, ' '))}</td><td>${r.target_user ? who(r.target_user, r.target_name) : ''}</td><td class="fine">${detail(r)}</td></tr>`).join('')}
     </tbody></table></div>`;
 }

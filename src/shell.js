@@ -1,5 +1,5 @@
 // App frame (top bar, navigation, footer) and hash-route helpers.
-import { auth } from './api.js';
+import { signOut as endSession } from './api.js';
 import { config } from './config.js';
 import { esc, icon } from './lib/dom.js';
 
@@ -32,7 +32,7 @@ export function shell(content, { user, role, wide = false } = {}) {
 }
 
 async function signOut() {
-  await auth.signOut();
+  await endSession();
   go('/signin');
 }
 

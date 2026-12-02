@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { areaStatus, progress, credentialId, checkFile, isExpired } from '../../src/lib/credential.js';
-import { pkceChallenge, readCookie, loadConfig, lookupTier, randomToken } from '../../supabase/functions/_shared/mighty.js';
+import { loadConfig, lookupTier } from '../../worker/lib/mighty.js';
+import { sha256 as pkceChallenge, readCookie, randomToken } from '../../worker/lib/util.js';
 
 const sub = (area, extra = {}) => ({ area_id: area, status: 'active', verified_at: null, expires_on: null, ...extra });
 
@@ -57,24 +58,29 @@ describe('Mighty sign-in helpers', () => {
     expect(a).not.toBe(b);
   });
   it('reads one cookie by name', () => {
-    const req = new Request('https://x', { headers: { cookie: 'a=1; hc_mighty_oauth=abc%3D; b=2' } });
-    expect(readCookie(req, 'hc_mighty_oauth')).toBe('abc=');
+    const req = new Request('https://x', { headers: { cookie: 'a=1; hex_session=abc%3D; b=2' } });
+    expect(readCookie(req, 'hex_session')).toBe('abc=');
     expect(readCookie(req, 'missing')).toBeNull();
   });
   it('defaults to the HETMA community and its plans', () => {
-    const c = loadConfig({ SUPABASE_URL: 'https://ref.supabase.co/' });
+    const c = loadConfig({ APP_URL: 'https://hex.hetma.org/' });
     expect(c.issuer).toBe('https://community.hetma.org');
     expect(c.authorizeUrl).toBe('https://community.hetma.org/oauth/authorize');
-    expect(c.callbackUrl).toBe('https://ref.supabase.co/functions/v1/mighty-auth/callback');
+    expect(c.callbackUrl).toBe('https://hex.hetma.org/auth/callback');
     expect([c.planGeneral, c.planHigherEd]).toEqual(['1736546', '1819684']);
   });
+  afterEach(() => vi.unstubAllGlobals());
   it('maps Mighty plans to a membership tier', async () => {
     const cfg = loadConfig({ MIGHTY_ADMIN_API_KEY: 'k', MIGHTY_NETWORK: 'n' });
-    const fake = items => async () => new Response(JSON.stringify({ items }), { status: 200 });
-    expect((await lookupTier(cfg, fake([{ id: 1736546 }, { id: 1819684 }]), 1)).tier).toBe('higher_ed');
-    expect((await lookupTier(cfg, fake([{ id: 1736546 }]), 1)).tier).toBe('general');
-    expect((await lookupTier(cfg, fake([]), 1)).tier).toBe('none');
-    expect((await lookupTier(cfg, async () => new Response('{}', { status: 404 }), 1)).reason).toBe('plans_http_404');
-    expect((await lookupTier(loadConfig({}), fake([]), 1)).reason).toBe('not_configured');
+    const fake = (items, status = 200) => vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ items }), { status }));
+    fake([{ id: 1736546 }, { id: 1819684 }]); expect((await lookupTier(cfg, 1)).tier).toBe('higher_ed');
+    fake([{ id: 1736546 }]); expect((await lookupTier(cfg, 1)).tier).toBe('general');
+    fake([]); expect((await lookupTier(cfg, 1)).tier).toBe('none');
+    fake([], 404); expect((await lookupTier(cfg, 1)).reason).toBe('plans_http_404');
+    expect((await lookupTier(loadConfig({}), 1)).reason).toBe('not_configured');
+  });
+  it('trims stray spaces from pasted secrets', () => {
+    const c = loadConfig({ MIGHTY_CLIENT_SECRET: ' s3cret\n', MIGHTY_ADMIN_API_KEY: 'key ' });
+    expect([c.clientSecret, c.adminKey]).toEqual(['s3cret', 'key']);
   });
 });

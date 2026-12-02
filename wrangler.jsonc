@@ -1,0 +1,40 @@
+// Cloudflare configuration for the HEx Credential (one Worker: site + API).
+// Secrets are NOT here: set MIGHTY_CLIENT_SECRET and MIGHTY_ADMIN_API_KEY in
+// Cloudflare → Workers → hex-credential → Settings → Variables and secrets.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hex-credential",
+  "account_id": "86c34e4861792260a1edd7f2d3cc21f0", // Community@hetma.org's Account (holds hetma.org and hetma.workers.dev)
+  "main": "worker/index.js",
+  "compatibility_date": "2025-11-01",
+  "workers_dev": true,
+  // Address: https://hex-credential.hetma.workers.dev for now. Once hetma.org
+  // (already in this Cloudflare account) is active, add the line below and set APP_URL to it:
+  //   "routes": [{ "pattern": "hex.hetma.org", "custom_domain": true }],
+  "assets": {
+    "directory": "dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/auth/*", "/__test/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hex-credential",
+      "database_id": "10e67e7c-337c-429b-b099-ef096f0788b2",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "hex-credential-certificates" }],
+  "triggers": { "crons": ["7 * * * *"] },
+  "observability": { "enabled": true },
+  "vars": {
+    "APP_URL": "https://hex-credential.hetma.workers.dev",
+    "MIGHTY_ISSUER": "https://community.hetma.org",
+    "MIGHTY_NETWORK": "6821587",
+    "MIGHTY_CLIENT_ID": "_KnqBPqFFhIgohk8Tjboodj6CB29shemC_F6fciCkN4",
+    "MIGHTY_BADGE_ID": "25410134",
+    "MIGHTY_PLAN_GENERAL": "1736546",
+    "MIGHTY_PLAN_HIGHER_ED": "1819684",
+    "BOOTSTRAP_MIGHTY_ID": "10023397"
+  }
+}

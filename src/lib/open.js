@@ -1,9 +1,7 @@
-// Open a short-lived file link in a new tab. The tab is opened during the click
-// (so popup blockers allow it) and pointed at the signed URL once it arrives.
-export async function openSigned(getUrl) {
-  const tab = window.open('about:blank', '_blank');
-  try {
-    const url = await getUrl();
-    if (tab) { tab.opener = null; tab.location.href = url; } else window.location.assign(url);
-  } catch (e) { tab?.close(); throw e; }
+// Open a certificate in a new tab. The file is served by this site to its owner and
+// HETMA staff only (checked on every request), so a plain link is enough.
+export function openFile(url) {
+  const a = document.createElement('a');
+  a.href = url; a.target = '_blank'; a.rel = 'noopener';
+  document.body.append(a); a.click(); a.remove();
 }

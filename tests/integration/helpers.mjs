@@ -1,91 +1,71 @@
-// Integration-test helpers: talk to the local stack exactly like the browser does
-// (supabase-js + anon key + user JWT, plain HTTP for the sign-in redirects), and use
-// a direct postgres connection only for fixtures with no API equivalent.
-import { createClient } from '@supabase/supabase-js';
-import pg from 'pg';
-import { randomUUID, randomBytes, createHash } from 'node:crypto';
-import { anonKey, serviceKey } from '../../dev/local-stack/jwt.mjs';
+// Integration-test helpers: talk to the local Worker exactly like the browser does
+// (session cookie + same-origin requests, plain HTTP for sign-in redirects). The
+// local-only test hooks are used just to arrange and inspect data.
+import { randomUUID } from 'node:crypto';
+import { APP, MIGHTY, signIn } from '../../dev/signin.mjs';
+export { APP, MIGHTY, signIn };
 
-export const SUPABASE_URL = 'http://127.0.0.1:54321';
-export const MIGHTY = 'http://127.0.0.1:54400';
-export const APP_URL = 'http://127.0.0.1:5173';
-const DB_URL = process.env.DATABASE_URL_APP || 'postgres://postgres:postgres@127.0.0.1:5432/hetma_credential_local';
-export const pool = new pg.Pool({ connectionString: DB_URL, max: 4 });
-export const sql = (text, params) => pool.query(text, params).then(r => r.rows);
-
-const opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
-export const anonClient = () => createClient(SUPABASE_URL, anonKey(), opts);
-export const serviceClient = () => createClient(SUPABASE_URL, serviceKey(), opts);
-export const must = ({ data, error }) => { if (error) throw new Error(`${error.code}: ${error.message}`); return data; };
-
-/** A plain password account (local stack only), e.g. a member with no Mighty link. */
-export async function newUser(label = 'user') {
-  const client = anonClient();
-  const email = `${label}-${randomUUID().slice(0, 8)}@example.org`;
-  const { data, error } = await client.auth.signUp({ email, password: `pw-${randomUUID()}`, options: { data: { full_name: `${label} Tester` } } });
-  if (error) throw error;
-  return { client, email, id: data.user.id };
-}
-let fakeMighty = 900000000 + Math.floor(Math.random() * 1e6);
-export async function newAdmin(role = 'admin') {
-  const u = await newUser(role);
-  await sql('update public.profiles set mighty_member_id = $2 where id = $1', [u.id, ++fakeMighty]);
-  await sql('insert into public.staff_roles (user_id, role) values ($1, $2)', [u.id, role]);
-  return u;
-}
-
-// ---- Mighty sign-in, driven like a browser (manual redirects + one cookie).
-export function parseLocation(res) { return new URL(res.headers.get('location')); }
-const b64url = buf => Buffer.from(buf).toString('base64url');
-export function newBind() { const bind = b64url(randomBytes(32)); return { bind, hash: b64url(createHash('sha256').update(bind).digest()) }; }
-export async function startSignIn(mode = 'start', bind = newBind()) {
-  const res = await fetch(`${SUPABASE_URL}/functions/v1/mighty-auth/${mode}?bh=${bind.hash}`, { redirect: 'manual' });
-  const cookie = (res.headers.get('set-cookie') || '').split(';')[0];
-  return { res, cookie, location: parseLocation(res), bind };
-}
-export async function redeem(code, bind) {
-  const res = await fetch(`${SUPABASE_URL}/functions/v1/mighty-auth/redeem`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, bind }) });
-  return res.json();
-}
-export async function approveAt(authorizeUrl, memberId) {
-  const u = new URL(authorizeUrl); u.searchParams.set('member', String(memberId));
-  const res = await fetch(u, { redirect: 'manual' });
-  return parseLocation(res); // the callback URL with code, state, iss
-}
-export async function callback(callbackUrl, cookie) {
-  const res = await fetch(callbackUrl, { redirect: 'manual', headers: cookie ? { cookie } : {} });
-  return parseLocation(res); // the app URL (#/auth?th=... or #/signin?error=...)
-}
-export function hashParams(appUrl) {
-  const [route, query = ''] = appUrl.hash.slice(1).split('?');
-  return { route, params: new URLSearchParams(query) };
-}
-/** Full sign-in as a mock Mighty member; returns a signed-in supabase client. */
-export async function mightySignIn(memberId) {
-  const { cookie, location, bind } = await startSignIn();
-  const cb = await approveAt(location, memberId);
-  const app = await callback(cb, cookie);
-  const { route, params } = hashParams(app);
-  if (route !== '/auth') throw new Error(`sign-in failed: ${app.hash}`);
-  const r = await redeem(params.get('code'), bind.bind);
-  if (!r.ok) throw new Error(`redeem failed: ${r.error}`);
-  const client = anonClient();
-  must(await client.auth.verifyOtp({ token_hash: r.token_hash, type: 'magiclink' }));
-  const { data: { user } } = await client.auth.getUser();
-  return { client, id: user.id };
-}
+const hook = async (path, init) => {
+  const r = await fetch(`${APP}/__test/${path}`, { method: 'POST', ...init, headers: { 'x-test-hook': '1', ...(init?.headers || {}) } });
+  if (!r.ok) throw new Error(`${path}: ${r.status} ${await r.text()}`);
+  return r.json();
+};
+export const sql = (query, params = []) => hook('sql', { body: JSON.stringify({ sql: query, params }), headers: { 'content-type': 'application/json' } }).then(r => r.rows);
+export const runHourlyJob = () => hook('cron');
 export const mockState = () => fetch(`${MIGHTY}/__mock/state`).then(r => r.json());
-export const newFilePath = (uid, ext = 'pdf') => `${uid}/${randomUUID()}.${ext}`;
 
-export async function areas() { return sql('select id, code from public.competency_areas where is_active and is_required order by sort_order'); }
-export async function submit(client, uid, areaId, extra = {}) {
-  return must(await client.rpc('submit_certificate', {
-    p_area_id: areaId, p_provider_id: null, p_provider_other: 'Test Provider', p_completion_date: '2026-09-01',
-    p_expires_on: null, p_file_path: newFilePath(uid), p_file_name: 'cert.pdf', p_file_type: 'application/pdf', p_attested: true, ...extra,
-  }));
+export const PDF = (label = 'cert') => Buffer.from(`%PDF-1.4\n% ${label}\n${'0'.repeat(200)}\n%%EOF\n`);
+
+/** A browser session: cookie + same-origin headers. */
+export class Client {
+  constructor(cookie = null, id = null) { this.cookie = cookie; this.id = id; }
+  async req(method, path, body, headers = {}) {
+    const h = { origin: APP, ...headers };
+    if (this.cookie) h.cookie = this.cookie;
+    let payload = body;
+    if (body !== undefined && !(body instanceof Uint8Array)) { payload = JSON.stringify(body); h['content-type'] ??= 'application/json'; }
+    const res = await fetch(`${APP}${path}`, { method, headers: h, body: payload, redirect: 'manual' });
+    const text = await res.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch { data = text; }
+    return { status: res.status, data, headers: res.headers };
+  }
+  get(path) { return this.req('GET', path); }
+  post(path, body = {}) { return this.req('POST', path, body); }
+  put(path, body = {}) { return this.req('PUT', path, body); }
+  del(path) { return this.req('DELETE', path); }
+  /** PUT /api/uploads like the browser: the file as the body, the form in X-Upload-Meta. */
+  upload(areaId, extra = {}, { bytes = PDF(), type = 'application/pdf', name = 'certificate.pdf' } = {}) {
+    const meta = { area_id: areaId, provider_id: null, provider_other: 'Test Provider', completion_date: '2026-09-01', expires_on: null,
+      file_name: name, file_type: type, attested: true, ...extra };
+    return this.req('PUT', '/api/uploads', new Uint8Array(bytes), { 'content-type': type, 'x-upload-meta': encodeURIComponent(JSON.stringify(meta)) });
+  }
 }
-export async function completeAll(client, uid) {
+export const anon = () => new Client();
+
+let next = 3000 + Math.floor(Math.random() * 100000) * 2;
+/** A fresh Mighty member ID (even = Higher Ed Hub, odd = General in the mock). */
+export const freshMember = (higherEd = false) => (next += 2) + (higherEd ? 0 : 1);
+
+/** Signs a new member in. Returns a Client with .id and .mightyId. */
+export async function member(mightyId = freshMember()) {
+  const s = await signIn(mightyId);
+  if (!s.cookie) throw new Error(`sign-in failed for ${mightyId}: ${s.location}`);
+  const [u] = await sql('select id from users where mighty_member_id = ?', [String(mightyId)]);
+  const c = new Client(s.cookie, u.id);
+  c.mightyId = String(mightyId);
+  return c;
+}
+export async function newAdmin(role = 'admin') {
+  const c = await member();
+  await sql('insert into staff_roles (user_id, role, granted_at) values (?, ?, ?)', [c.id, role, new Date().toISOString()]);
+  return c;
+}
+
+export const areas = () => sql('select id from competency_areas where is_active = 1 and is_required = 1 order by sort_order');
+export async function completeAll(client) {
   let last;
-  for (const a of await areas()) last = await submit(client, uid, a.id);
+  for (const a of await areas()) last = (await client.upload(a.id)).data;
   return last;
 }
+export const uuid = () => randomUUID();

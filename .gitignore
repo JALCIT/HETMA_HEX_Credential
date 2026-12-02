@@ -3,11 +3,9 @@ dist/
 .env
 .env.local
 .env.*.local
-.vercel
-.local-stack/
 test-results/
 playwright-report/
 *.tmp.mjs
-supabase/.temp/
-supabase/.branches/
 shots.tmp.mjs
+.wrangler/
+.dev.vars

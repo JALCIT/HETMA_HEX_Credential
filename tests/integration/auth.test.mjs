@@ -1,145 +1,150 @@
 import { describe, it, expect } from 'vitest';
-import { startSignIn, approveAt, callback, hashParams, mightySignIn, sql, anonClient, redeem, newBind, MIGHTY, SUPABASE_URL } from './helpers.mjs';
+import { APP, MIGHTY, signIn, sql, member, freshMember, anon, Client } from './helpers.mjs';
 
-let next = 3000 + Math.floor(Math.random() * 100000) * 2;
-const freshMember = (higherEd = false) => (next += 2) + (higherEd ? 0 : 1);
+const start = (mode = 'signin') => fetch(`${APP}/auth/start?mode=${mode}`, { redirect: 'manual' });
+const hashOf = location => { const u = new URL(location); const [route, q = ''] = u.hash.slice(1).split('?'); return { origin: u.origin, route, params: new URLSearchParams(q) }; };
+const txCookie = res => res.headers.getSetCookie().find(c => c.startsWith('hex_tx_'));
+async function approve(startRes, mightyId, extra = {}) {
+  const url = new URL(startRes.headers.get('location'));
+  url.searchParams.set('member', String(mightyId));
+  for (const [k, v] of Object.entries(extra)) url.searchParams.set(k, v);
+  const res = await fetch(url, { redirect: 'manual' });
+  return new URL(res.headers.get('location'));
+}
+const callback = (cb, cookie) => fetch(cb, { redirect: 'manual', headers: cookie ? { cookie: cookie.split(';')[0] } : {} });
 
 describe('Sign in with Mighty', () => {
-  it('starts a PKCE authorization request at the community and sets a short-lived cookie', async () => {
-    const { res, cookie, location } = await startSignIn();
+  it('starts a PKCE authorization request at the community with a short-lived, HttpOnly cookie', async () => {
+    const res = await start();
     expect(res.status).toBe(302);
-    expect(location.origin).toBe(MIGHTY);
-    expect(location.pathname).toBe('/oauth/authorize');
-    expect(location.searchParams.get('code_challenge_method')).toBe('S256');
-    expect(location.searchParams.get('scope')).toBe('read:userinfo');
-    expect(location.searchParams.get('state')).toMatch(/^[A-Za-z0-9_-]{40,}$/);
-    expect(cookie).toMatch(/^hc_mo_[A-Za-z0-9]{16}=/);
-    expect(res.headers.get('set-cookie')).toMatch(/HttpOnly/i);
-    expect(res.headers.get('set-cookie')).toMatch(/SameSite=Lax/i);
+    const loc = new URL(res.headers.get('location'));
+    expect(loc.origin).toBe(MIGHTY);
+    expect(loc.pathname).toBe('/oauth/authorize');
+    expect(loc.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(loc.searchParams.get('scope')).toBe('read:userinfo');
+    expect(loc.searchParams.get('redirect_uri')).toBe(`${APP}/auth/callback`);
+    expect(loc.searchParams.get('state')).toMatch(/^[A-Za-z0-9_-]{40,}$/);
+    const c = txCookie(res);
+    expect(c).toMatch(/^hex_tx_[A-Za-z0-9]{16}=/);
+    expect(c).toMatch(/HttpOnly/i);
+    expect(c).toMatch(/SameSite=Lax/i);
+    expect(c).toMatch(/Path=\/auth/);
   });
 
-  it('creates one account per Mighty member, with name and tier from Mighty', async () => {
+  it('creates one account per Mighty member, with name and tier from Mighty, and a session cookie', async () => {
     const mid = freshMember(true);
-    const a = await mightySignIn(mid);
-    const [p] = await sql('select mighty_member_id, full_name, membership_tier, tier_checked_at from public.profiles where id = $1', [a.id]);
-    expect(p.mighty_member_id).toBe(String(mid));
-    expect(p.full_name).toBe(`Test Member ${mid}`);
-    expect(p.membership_tier).toBe('higher_ed');
-    expect(p.tier_checked_at).not.toBeNull();
-    const b = await mightySignIn(mid);
-    expect(b.id).toBe(a.id);
-    const [{ n }] = await sql('select count(*)::int n from public.profiles where mighty_member_id = $1', [mid]);
-    expect(n).toBe(1);
+    const a = await signIn(mid);
+    expect(hashOf(a.location)).toMatchObject({ origin: APP, route: '/me' });
+    expect(a.cookie).toMatch(/^hex_session=[A-Za-z0-9_-]{40,}$/);
+    const [u] = await sql('select id, mighty_member_id, full_name, membership_tier, tier_checked_at from users where mighty_member_id = ?', [String(mid)]);
+    expect(u).toMatchObject({ mighty_member_id: String(mid), full_name: `Test Member ${mid}`, membership_tier: 'higher_ed' });
+    expect(u.tier_checked_at).not.toBeNull();
+    await signIn(mid);
+    expect(await sql('select id from users where mighty_member_id = ?', [String(mid)])).toHaveLength(1);
+    const s = await new Client(a.cookie).get('/api/session');
+    expect(s.data).toMatchObject({ ok: true, user: { id: u.id, membership_tier: 'higher_ed' }, role: null });
   });
 
   it('sets the General tier for General-only members', async () => {
-    const mid = freshMember(false);
-    const a = await mightySignIn(mid);
-    const [p] = await sql('select membership_tier from public.profiles where id = $1', [a.id]);
-    expect(p.membership_tier).toBe('general');
+    const m = await member(freshMember(false));
+    expect((await m.get('/api/session')).data.user.membership_tier).toBe('general');
   });
 
-  it('rejects a callback without the browser cookie that started it', async () => {
-    const { location } = await startSignIn();
-    const cb = await approveAt(location, freshMember());
-    const app = await callback(cb, null);
-    expect(hashParams(app).route).toBe('/signin');
-    expect(hashParams(app).params.get('error')).toBe('session_mismatch');
+  it('stores only a hash of the session token, and signing out ends the session', async () => {
+    const m = await member();
+    const token = m.cookie.split('=')[1];
+    expect(await sql('select 1 from sessions where token_hash = ?', [token])).toHaveLength(0);
+    expect((await sql('select count(*) as n from sessions where user_id = ?', [m.id]))[0].n).toBe(1);
+    const out = await m.post('/api/signout');
+    expect(out.status).toBe(200);
+    expect(out.headers.get('set-cookie')).toMatch(/hex_session=; .*Max-Age=0/);
+    expect((await m.get('/api/session')).status).toBe(401);
+  });
+
+  it('rejects a callback without the browser cookie that started it (no login CSRF)', async () => {
+    const res = await start();
+    const app = await callback(await approve(res, freshMember()), null);
+    expect(hashOf(app.headers.get('location')).params.get('error')).toBe('session_mismatch');
+    expect(app.headers.getSetCookie().some(c => /^hex_session=[^;]+/.test(c) && !/^hex_session=;/.test(c))).toBe(false);
   });
 
   it('accepts each state only once', async () => {
-    const { cookie, location } = await startSignIn();
-    const cb = await approveAt(location, freshMember());
-    expect(hashParams(await callback(cb, cookie)).route).toBe('/auth');
-    const again = await callback(cb, cookie);
-    expect(hashParams(again).params.get('error')).toBe('expired');
+    const res = await start();
+    const cb = await approve(res, freshMember());
+    expect(hashOf((await callback(cb, txCookie(res))).headers.get('location')).route).toBe('/me');
+    const again = await callback(cb, txCookie(res));
+    expect(hashOf(again.headers.get('location')).params.get('error')).toBe('expired');
   });
 
   it('rejects a response from a different issuer', async () => {
-    const { cookie, location } = await startSignIn();
-    const cb = await approveAt(location, freshMember());
+    const res = await start();
+    const cb = await approve(res, freshMember());
     cb.searchParams.set('iss', 'https://evil.example');
-    expect(hashParams(await callback(cb, cookie)).params.get('error')).toBe('wrong_issuer');
+    expect(hashOf((await callback(cb, txCookie(res))).headers.get('location')).params.get('error')).toBe('wrong_issuer');
   });
 
   it('reports a cancelled sign-in', async () => {
-    const { cookie, location } = await startSignIn();
-    location.searchParams.set('deny', '1');
-    const res = await fetch(location, { redirect: 'manual' });
-    const app = await callback(new URL(res.headers.get('location')), cookie);
-    expect(hashParams(app).params.get('error')).toBe('denied');
+    const res = await start();
+    const app = await callback(await approve(res, freshMember(), { deny: '1', member: '' }), txCookie(res));
+    expect(hashOf(app.headers.get('location')).params.get('error')).toBe('denied');
   });
 
-  it('join sends new people to the community join page and back into sign-in', async () => {
-    const { location } = await startSignIn('join');
-    expect(location.pathname).toBe('/users/onboarding/plans');
-    const from = new URL(location.searchParams.get('from'));
-    expect(from.pathname).toBe('/oauth/authorize');
-    expect(from.searchParams.get('state')).toBeTruthy();
+  it('join sends new people to the community join page, then welcomes them', async () => {
+    const res = await start('join');
+    const loc = new URL(res.headers.get('location'));
+    expect(loc.pathname).toBe('/users/onboarding/plans');
+    expect(new URL(loc.searchParams.get('from')).pathname).toBe('/oauth/authorize');
+    const s = await signIn(freshMember(), { mode: 'join' });
+    expect(hashOf(s.location)).toMatchObject({ route: '/me' });
+    expect(hashOf(s.location).params.get('welcome')).toBe('1');
   });
 
-  it('refuses to start without the tab binding', async () => {
-    const res = await fetch(`${SUPABASE_URL}/functions/v1/mighty-auth/start`, { redirect: 'manual' });
-    expect(hashParams(new URL(res.headers.get('location'))).params.get('error')).toBe('invalid_request');
+  it('only the configured member becomes the first super admin', async () => {
+    const m = await member();
+    expect((await m.get('/api/session')).data.role).toBeNull();
+    const alex = await member(1004); // BOOTSTRAP_MIGHTY_ID in the local .dev.vars
+    expect((await alex.get('/api/session')).data.role).toBe('super_admin');
+  });
+});
+
+describe('API protection', () => {
+  it('requires a session', async () => {
+    for (const path of ['/api/session', '/api/me', '/api/admin/uploads']) expect((await anon().get(path)).status).toBe(401);
   });
 
-  it('the handoff code works once, and only for the tab that started sign-in (no login CSRF)', async () => {
-    const { cookie, location, bind } = await startSignIn();
-    const app = await callback(await approveAt(location, freshMember()), cookie);
-    const code = hashParams(app).params.get('code');
-    expect(hashParams(app).params.get('th')).toBeNull(); // no session token in the URL
-    expect(await redeem(code, newBind().bind)).toMatchObject({ ok: false, error: 'session_mismatch' });
-    // A failed attempt burns the code, so a stolen link is useless afterwards.
-    expect(await redeem(code, bind.bind)).toMatchObject({ ok: false, error: 'expired' });
-
-    const s2 = await startSignIn();
-    const app2 = await callback(await approveAt(s2.location, freshMember()), s2.cookie);
-    const code2 = hashParams(app2).params.get('code');
-    const ok = await redeem(code2, s2.bind.bind);
-    expect(ok).toMatchObject({ ok: true });
-    expect((await anonClient().auth.verifyOtp({ token_hash: ok.token_hash, type: 'magiclink' })).error).toBeNull();
-    expect((await anonClient().auth.verifyOtp({ token_hash: ok.token_hash, type: 'magiclink' })).error).not.toBeNull();
-    expect(await redeem(code2, s2.bind.bind)).toMatchObject({ ok: false, error: 'expired' });
+  it('refuses changes that don’t come from this site’s own pages', async () => {
+    const m = await member();
+    const cross = await m.req('POST', '/api/signout', {}, { origin: 'https://evil.example' });
+    expect(cross.status).toBe(403);
+    const none = await fetch(`${APP}/api/signout`, { method: 'POST', headers: { cookie: m.cookie } });
+    expect(none.status).toBe(403);
+    expect((await m.get('/api/session')).status).toBe(200); // still signed in
   });
 
-  it('a pre-registered look-alike account is never linked to a Mighty member (no takeover)', async () => {
-    const mid = freshMember();
-    const attacker = anonClient();
-    const email = `m${mid}@members.hetma-credential.invalid`;
-    await attacker.auth.signUp({ email, password: 'attacker-password-123' });
-    const { cookie, location } = await startSignIn();
-    const app = await callback(await approveAt(location, mid), cookie);
-    expect(hashParams(app).params.get('error')).toBe('account');
-    const [{ n }] = await sql('select count(*)::int n from public.profiles where mighty_member_id = $1', [mid]);
-    expect(n).toBe(0);
+  it('members cannot use admin routes', async () => {
+    const m = await member();
+    for (const [method, path] of [['GET', '/api/admin/uploads'], ['GET', '/api/admin/members'], ['GET', '/api/admin/audit'],
+      ['POST', `/api/admin/uploads/${crypto.randomUUID()}/verify`], ['POST', '/api/admin/areas'], ['DELETE', `/api/admin/areas/${crypto.randomUUID()}`]]) {
+      expect((await m.req(method, path, method === 'GET' ? undefined : {})).status).toBe(403);
+    }
   });
 
-  it('accounts without a Mighty link cannot upload', async () => {
-    const plain = anonClient();
-    const { data } = await plain.auth.signUp({ email: `plain-${Date.now()}@example.org`, password: 'pw-123456789' });
-    const [area] = await sql('select id from public.competency_areas limit 1');
-    const r = await plain.rpc('submit_certificate', { p_area_id: area.id, p_provider_id: null, p_provider_other: 'X', p_completion_date: '2026-09-01', p_expires_on: null, p_file_path: `${data.user.id}/${crypto.randomUUID()}.pdf`, p_file_name: 'a.pdf', p_file_type: 'application/pdf', p_attested: true });
-    expect(r.data).toMatchObject({ ok: false, error: 'no_mighty_account' });
+  it('a garbage or expired session cookie is treated as signed out', async () => {
+    expect((await new Client('hex_session=not-a-real-token').get('/api/session')).status).toBe(401);
+    const m = await member();
+    await sql("update sessions set expires_at = '2020-01-01T00:00:00Z' where user_id = ?", [m.id]);
+    expect((await m.get('/api/session')).status).toBe(401);
   });
 
-  it('sign-up metadata can’t set a display name', async () => {
-    const c = anonClient();
-    const { data } = await c.auth.signUp({ email: `meta-${Date.now()}@example.org`, password: 'pw-123456789', options: { data: { full_name: 'Jane Doe' } } });
-    const [p] = await sql('select full_name from public.profiles where id = $1', [data.user.id]);
-    expect(p.full_name).toBe('');
+  it('local test hooks refuse requests a web page could send', async () => {
+    const res = await fetch(`${APP}/__test/sql`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ sql: 'select 1' }) });
+    expect(res.status).toBe(404);
   });
 
-  it('browser roles cannot read sign-in transactions', async () => {
-    const { client } = await mightySignIn(freshMember());
-    const r = await client.from('oauth_transactions').select('*');
-    expect(r.error).not.toBeNull();
-    const anon = await anonClient().from('oauth_transactions').select('*');
-    expect(anon.error).not.toBeNull();
-  });
-
-  it('a member cannot change their own Mighty ID, tier or block flag', async () => {
-    const { client, id } = await mightySignIn(freshMember());
-    const r = await client.from('profiles').update({ membership_tier: 'higher_ed', upload_blocked: false, mighty_member_id: 1 }).eq('id', id).select();
-    expect(r.error || r.data.length === 0).toBeTruthy();
+  it('local test hooks would be closed on Cloudflare (they need TEST_HOOKS and a local address)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const cfg = readFileSync(new URL('../../wrangler.jsonc', import.meta.url), 'utf8');
+    expect(cfg).not.toMatch(/TEST_HOOKS/);
+    expect(cfg).toMatch(/"APP_URL": "https:\/\//);
   });
 });

@@ -70,5 +70,5 @@ export const SIGNIN_ERRORS = {
   invalid_request: 'That sign-in link is incomplete. Try again.',
   new_tab: 'Sign-in has to finish in the same browser tab it started in. Try again from this tab.',
   storage: 'Your browser is blocking this site’s storage, which sign-in needs. Allow site data for this site, or try another browser.',
-  busy: 'Lots of people are signing in right now. Wait a minute and try again.',
+  busy: 'Too many sign-in attempts from this network. Wait a few minutes and try again.',
 };
