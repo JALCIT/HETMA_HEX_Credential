@@ -428,6 +428,7 @@ async function courses(body) {
   const list = p.courses.filter(c => !q || ix.courseLabel(c.id).toLowerCase().includes(q));
   const usedIn = id => p.links.filter(l => l.course_id === id).map(l => `${p.types.find(t => t.id === l.credential_type_id)?.name.replace(/^HEx\s+/, '')} · ${l.role}`);
   const courseCount = pid => p.courses.filter(c => c.provider_id === pid).length;
+  const alsoCounts = id => (p.implies || []).filter(x => x.course_id === id).map(x => p.courses.find(c => c.id === x.implied_course_id)?.name).filter(Boolean).join(', ');
   body.innerHTML = `
     <div class="toolbar"><input type="search" id="co-search" placeholder="Search courses or providers" aria-label="Search courses" value="${esc(state.courseSearch || '')}">
       <button class="btn primary" type="button" id="co-new">${icon('plus')}Add course</button></div>
@@ -436,7 +437,7 @@ async function courses(body) {
       <thead><tr><th>Course</th><th>Used in</th><th>Covered by</th><th>Uploads</th><th></th></tr></thead>
       <tbody>${list.map(c => { const link = safeUrl(c.url); return `<tr class="${c.is_active ? '' : 'muted'}">
         <td><b>${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">${esc(c.name)}</a>` : esc(c.name)}</b>${c.is_active ? '' : ' <span class="chip s-none">Hidden</span>'}
-          <div class="fine">${esc(ix.provider[c.provider_id]?.name || '')}${c.hours ? ` · ${hrs(c.hours)}` : ''}${c.notes ? ` · ${esc(c.notes)}` : ''}</div></td>
+          <div class="fine">${esc(ix.provider[c.provider_id]?.name || '')}${c.hours ? ` · ${hrs(c.hours)}` : ''}${c.notes ? ` · ${esc(c.notes)}` : ''}</div>${alsoCounts(c.id) ? `<div class="fine">Also counts as: ${esc(alsoCounts(c.id))}</div>` : ''}</td>
         <td class="fine">${esc(usedIn(c.id).join(', ') || '—')}</td>
         <td>${avixaCell(ix, c.id)}</td>
         <td class="num">${p.uploads[c.id] || 0}</td>
@@ -463,6 +464,8 @@ function editCourse(c, p, ix, after) {
   const sup = me.role === 'super_admin';
   const roleIn = t => p.links.find(l => l.credential_type_id === t && l.course_id === c?.id)?.role || '';
   const covered = new Set(c ? p.coverage.filter(x => x.course_id === c.id).map(x => x.designation_id) : []);
+  const implied = new Set(c ? (p.implies || []).filter(x => x.course_id === c.id).map(x => x.implied_course_id) : []);
+  const impliable = p.courses.filter(x => x.id !== c?.id && (x.is_active || implied.has(x.id)));
   const m = openModal(c ? `Edit ${c.name}` : 'Add course', '', `
     <form id="co-form" class="form" novalidate>
       <label for="co-name">Course name</label><input id="co-name" name="name" maxlength="200" required value="${esc(c?.name || '')}">
@@ -480,6 +483,12 @@ function editCourse(c, p, ix, after) {
       <fieldset><legend>Covered by these AVIXA credentials</legend><div class="checks">
         ${p.designations.map(d => `<label class="check"><input type="checkbox" name="cover" value="${esc(d.id)}" ${covered.has(d.id) ? 'checked' : ''}> ${esc(d.code)}</label>`).join('')}
       </div><p class="fine">Members holding a ticked credential don’t need a certificate for this course.</p></fieldset>
+      <fieldset><legend>Also counts as</legend>
+        <p class="fine">A certificate for this course also counts for the courses ticked here, usually lower levels it requires (Level Two also counts Level One). Chains carry on: if Level Two counts Level One, ticking Level Two on Level Three counts both.</p>
+        <input type="search" id="co-imp-filter" placeholder="Filter courses" aria-label="Filter courses">
+        <div class="checks one-col" id="co-imp">
+        ${impliable.map(x => `<label class="check" data-name="${esc(`${x.name} ${ix.provider[x.provider_id]?.name || ''}`.toLowerCase())}"><input type="checkbox" name="implies" value="${esc(x.id)}" ${implied.has(x.id) ? 'checked' : ''}> ${esc(x.name)} <span class="fine">(${esc(ix.provider[x.provider_id]?.name || '')})</span></label>`).join('')}
+      </div></fieldset>
       <p class="form-error" id="co-error" hidden></p>
       <div class="actions">
         ${c && sup ? '<button type="button" class="btn danger" id="co-delete">Delete course</button>' : ''}
@@ -488,6 +497,11 @@ function editCourse(c, p, ix, after) {
   const form = m.querySelector('#co-form');
   const showErr = msg => { const el = form.querySelector('#co-error'); el.textContent = msg; el.hidden = !msg; };
   if (!p.providers.length) showErr('Add a provider first.');
+  form.querySelector('#co-imp-filter').addEventListener('input', e => {
+    const q = e.target.value.trim().toLowerCase();
+    form.querySelectorAll('#co-imp label').forEach(l => { l.hidden = q && !l.dataset.name.includes(q) && !l.querySelector('input').checked; });
+  });
+  form.querySelector('#co-imp-filter').addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
   form.addEventListener('submit', e => {
     e.preventDefault();
     busy(form.querySelector('button[type=submit]'), async () => {
@@ -496,6 +510,7 @@ function editCourse(c, p, ix, after) {
         hours: form.hours.value === '' ? null : Number(form.hours.value), notes: form.notes.value.trim() || null,
         roles: Object.fromEntries([...form.querySelectorAll('select[data-type]')].map(s => [s.dataset.type, s.value || null])),
         covered_by: [...form.querySelectorAll('input[name=cover]:checked')].map(i => i.value),
+        implies: [...form.querySelectorAll('input[name=implies]:checked')].map(i => i.value),
       };
       if (c) values.is_active = form.active.checked;
       try {
@@ -600,6 +615,7 @@ const ACTION = {
   update_credential_types: 'Edited a credential', set_course_role: 'Moved a course', set_alternatives: 'Changed courses accepted instead',
   insert_courses: 'Added a course', update_courses: 'Edited a course', delete_courses: 'Deleted a course',
   add_coverage: 'AVIXA coverage added', remove_coverage: 'AVIXA coverage removed',
+  add_implies: '“Also counts as” added', remove_implies: '“Also counts as” removed',
   set_avixa_grants: 'Changed what an AVIXA credential meets', update_designations: 'Changed an AVIXA badge',
   insert_providers: 'Added a provider', update_providers: 'Edited a provider', delete_providers: 'Deleted a provider',
 };
@@ -624,6 +640,7 @@ async function audit(body) {
       case 'set_course_role': return esc(`${courseName(d.course_id)} in ${typeById(d.credential_type_id)}: ${d.from || 'not used'} → ${d.to || 'removed'}`);
       case 'set_alternatives': return esc(`${courseName(d.course_id)} in ${typeById(d.credential_type_id)}: ${[...(d.added || []).map(c => `+${courseName(c)}`), ...(d.removed || []).map(c => `−${courseName(c)}`)].join(', ')}`);
       case 'add_coverage': case 'remove_coverage': return esc(`${desigCode(d.designation_id)} · ${courseName(d.course_id)}`);
+      case 'add_implies': case 'remove_implies': return esc(`${courseName(d.course_id)} → ${courseName(d.implied_course_id)}`);
       case 'update_credential_types': case 'update_courses': case 'update_providers': return esc(`${d.name ? `${d.name}: ` : ''}${changed(d)}`);
       case 'set_role': return `${esc(d.from || 'none')} → ${esc(d.to || 'none')}`;
       default: return typeof d.name === 'string' ? esc(d.name) : d.reason ? `“${esc(d.reason)}”` : '';

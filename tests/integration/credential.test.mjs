@@ -452,6 +452,42 @@ describe('managing credentials and courses', () => {
     expect((await credOf(m.id, 'networking')).status).toBe('inactive');
   });
 
+  it('a higher-level course also counts the lower levels (Q-SYS Two counts One; Dante 3 counts 2 and 1); admins edit it, audited', async () => {
+    const l1 = P.course('Q-SYS Level One'), l2 = P.course('Q-SYS Level Two (live, on-site or remote)');
+    expect(await sql('select 1 from course_implies where course_id = ? and implied_course_id = ?', [l2, l1])).toHaveLength(1);
+    const m = await member();
+    await m.upload(l2);
+    const rows = me => me.credentials.flatMap(c => [...c.progress.core.map(r => ({ id: r.satisfied_by || r.course_id, ...r })), ...c.progress.electives.map(e => ({ id: e.course_id, ...e }))]);
+    let me = (await m.get('/api/me')).data;
+    const counted = rows(me).filter(r => r.id === l1);
+    expect(counted.length).toBeGreaterThan(0);
+    for (const r of counted) expect(r).toMatchObject({ via: 'implied', from: l2 });
+    // Chains: Dante Level 3 counts Level 2 (Networking core) and Level 1 (Basic core).
+    const d1 = P.course('Dante Certification Level 1 (3rd Edition)'), d2 = P.course('Dante Certification Level 2 (3rd Edition)'), d3 = P.course('Dante Certification Level 3 (3rd Edition)');
+    await m.upload(d3);
+    me = (await m.get('/api/me')).data;
+    expect(me.credentials.find(c => c.key === 'basic').progress.core.find(r => r.satisfied_by === d1 || r.course_id === d1)).toMatchObject({ met: true, via: 'implied', from: d3 });
+    expect(me.credentials.find(c => c.key === 'networking').progress.core.find(r => r.satisfied_by === d2 || r.course_id === d2)).toMatchObject({ met: true, via: 'implied', from: d3 });
+
+    // Admins set it on the course form; members can't; it's audited and re-checks everyone.
+    const admin = await newAdmin();
+    const course = (await sql('select * from courses where id = ?', [l2]))[0];
+    const body = implies => ({ name: course.name, provider_id: course.provider_id, url: course.url, hours: course.hours, notes: course.notes, implies });
+    expect((await m.put(`/api/admin/courses/${l2}`, body([]))).status).toBe(403);
+    try {
+      expect((await admin.put(`/api/admin/courses/${l2}`, body([l2, uuid()]))).data).toMatchObject({ ok: true }); // itself and unknown ids are ignored, so this removes Level One
+      expect(await sql('select 1 from course_implies where course_id = ?', [l2])).toHaveLength(0);
+      me = (await m.get('/api/me')).data;
+      expect(rows(me).filter(r => r.id === l1).every(r => !r.done && !r.met)).toBe(true);
+      expect((await admin.get('/api/admin/program')).data.implies.some(i => i.course_id === l2)).toBe(false);
+    } finally {
+      expect((await admin.put(`/api/admin/courses/${l2}`, body([l1]))).data).toMatchObject({ ok: true, recheck: { changed: expect.any(Number) } });
+    }
+    expect((await admin.get('/api/admin/program')).data.implies).toContainEqual({ course_id: l2, implied_course_id: l1 });
+    expect((await sql("select action from audit_log where actor = ? and action in ('add_implies', 'remove_implies') order by id", [admin.id])).map(l => l.action))
+      .toEqual(['remove_implies', 'add_implies']);
+  });
+
   it('providers: names are unique; a provider with courses can’t be deleted', async () => {
     const admin = await newAdmin('admin'), sup = await newAdmin('super_admin');
     const name = `Provider ${uuid()}`;

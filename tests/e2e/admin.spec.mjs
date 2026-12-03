@@ -123,3 +123,25 @@ test('an admin picks which AVIXA credentials cover a course by clicking its AVIX
   await expect(page.getByText(/AVoIP Foundations: no AVIXA coverage/)).toBeVisible();
   await expect(row.getByRole('button', { name: /AVIXA credentials that cover/ })).toContainText('None');
 });
+
+test('an admin sets what a course also counts as (Q-SYS Level Two counts Level One)', async ({ page }) => {
+  await signInAs(page, 1004);
+  await page.goto('/#/admin/courses');
+  await page.locator('#co-search').fill('Q-SYS Level Two');
+  const row = page.locator('tr', { hasText: 'Q-SYS Level Two' });
+  await expect(row).toContainText('Also counts as: Q-SYS Level One');
+  await row.getByRole('button', { name: 'Edit' }).click();
+  const also = page.locator('#co-imp');
+  await expect(also.getByRole('checkbox', { name: /Q-SYS Level One/ })).toBeChecked();
+  await page.locator('#co-imp-filter').fill('level zero');
+  await expect(also.getByRole('checkbox', { name: /Q-SYS Level One/ })).toBeVisible(); // ticked ones stay in view
+  await expect(also.getByRole('checkbox', { name: /Dante/ })).toHaveCount(0); // filtered out
+  await also.getByRole('checkbox', { name: /Q-SYS Level Zero/ }).check();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(row).toContainText(/Also counts as: .*Q-SYS Level (One|Zero), Q-SYS Level (One|Zero)/);
+  await row.getByRole('button', { name: 'Edit' }).click();
+  await page.locator('#co-imp').getByRole('checkbox', { name: /Q-SYS Level Zero/ }).uncheck();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(row).not.toContainText('Q-SYS Level Zero');
+  await expect(row).toContainText('Also counts as: Q-SYS Level One');
+});

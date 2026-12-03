@@ -14,9 +14,11 @@ export const defsStatements = db => [
                 from core_alternatives a join courses c on c.id = a.alt_course_id where c.is_active = 1`),
   db.prepare('select designation_id, course_id from designation_courses'),
   db.prepare('select designation_id, credential_type_id from designation_grants'),
+  db.prepare(`select i.course_id, i.implied_course_id from course_implies i
+                join courses a on a.id = i.course_id join courses b on b.id = i.implied_course_id where a.is_active = 1 and b.is_active = 1`),
 ];
-export const DEFS_COUNT = 5;
-export const defsFrom = ([types, links, alts, coverage, grants]) => ({ types: types.results, links: links.results, alts: alts.results, coverage: coverage.results, grants: grants.results });
+export const DEFS_COUNT = 6;
+export const defsFrom = ([types, links, alts, coverage, grants, implies]) => ({ types: types.results, links: links.results, alts: alts.results, coverage: coverage.results, grants: grants.results, implies: implies.results });
 
 /** Statement: what members currently hold (active, unexpired uploads). ?1 = today. */
 export const heldStatement = (db, userId = null) =>

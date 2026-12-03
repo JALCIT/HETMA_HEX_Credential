@@ -9,8 +9,9 @@
 //   • its prerequisite credential (if any) is met.
 // Or: the member holds a current AVIXA credential that meets the whole credential
 // (designation_grants, e.g. CTS → HEx Basic); the prerequisite still applies.
-// A course is "done" when the member has an active, unexpired upload for it, or holds
-// an AVIXA credential (CTS, CTS-D, CTS-I, ANP) that covers it. One course counts toward
+// A course is "done" when the member has an active, unexpired upload for it, holds an
+// AVIXA credential (CTS, CTS-D, CTS-I, ANP) that covers it, or has done a course that
+// also counts as it (e.g. Q-SYS Level Two also counts Level One; followed in chains). One course counts toward
 // every credential that uses it, but only once within a credential.
 
 /**
@@ -18,6 +19,7 @@
  *   types    [{ id, key, name, electives_required, electives_hours, prerequisite_id, sort_order }]
  *   links    [{ credential_type_id, course_id, role, label, sort_order, hours }]  (active courses only)
  *   grants   [{ designation_id, credential_type_id }]
+ *   implies  [{ course_id, implied_course_id }]   (doing course_id also counts implied_course_id)
  *   alts     [{ credential_type_id, course_id, alt_course_id }]            (active courses only)
  *   coverage [{ designation_id, course_id }]
  * @param held {{ courses: Iterable<string>, designations: Iterable<string> }}
@@ -28,9 +30,22 @@ export function evaluate(defs, held) {
   const program = compile(defs);
   const uploaded = held.courses instanceof Set ? held.courses : new Set(held.courses || []);
   const designations = held.designations instanceof Set ? held.designations : new Set(held.designations || []);
-  const coveredBy = new Map(); // course -> designation id that covers it
-  for (const d of designations) for (const c of program.covers.get(d) || []) if (!coveredBy.has(c)) coveredBy.set(c, d);
-  const doneVia = course => (uploaded.has(course) ? { via: 'upload' } : coveredBy.has(course) ? { via: 'designation', designation_id: coveredBy.get(course) } : null);
+  // How each course is done: its own upload first, then AVIXA coverage, then through a
+  // higher-level course that also counts as it (followed in chains: 3 → 2 → 1).
+  const how = new Map();
+  for (const c of uploaded) how.set(c, { via: 'upload' });
+  for (const d of designations) for (const c of program.covers.get(d) || []) if (!how.has(c)) how.set(c, { via: 'designation', designation_id: d });
+  const queue = [...how.keys()];
+  while (queue.length) {
+    const c = queue.shift();
+    for (const lower of program.implies.get(c) || []) {
+      if (how.has(lower)) continue;
+      const src = how.get(c);
+      how.set(lower, { via: 'implied', from: src.via === 'implied' ? src.from : c });
+      queue.push(lower);
+    }
+  }
+  const doneVia = course => how.get(course) || null;
 
   const results = {};
   for (const t of program.types) {
@@ -65,6 +80,8 @@ function compile(defs) {
   for (const c of defs.coverage || []) { if (!covers.has(c.designation_id)) covers.set(c.designation_id, []); covers.get(c.designation_id).push(c.course_id); }
   const grants = new Map(); // credential type -> Set(designation ids that meet it entirely)
   for (const g of defs.grants || []) { if (!grants.has(g.credential_type_id)) grants.set(g.credential_type_id, new Set()); grants.get(g.credential_type_id).add(g.designation_id); }
+  const implies = new Map(); // course -> courses it also counts as
+  for (const i of defs.implies || []) { if (!implies.has(i.course_id)) implies.set(i.course_id, []); implies.get(i.course_id).push(i.implied_course_id); }
   const hours = new Map();
   for (const l of defs.links) if (l.hours !== undefined && l.hours !== null) hours.set(l.course_id, Number(l.hours));
   const types = defs.types.map(type => {
@@ -80,7 +97,7 @@ function compile(defs) {
     for (const r of core) for (const c of r.options) { if (seen.has(c)) overlap = true; seen.add(c); }
     return { type, core, electives, overlap, hours };
   });
-  const out = { types, covers, grants };
+  const out = { types, covers, grants, implies };
   compiled.set(defs, out);
   return out;
 }

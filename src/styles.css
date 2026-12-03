@@ -240,6 +240,7 @@ table.data { width: 100%; border-collapse: collapse; font-size: 15px; }
 .data td select { min-height: 36px; padding: 5px 8px; width: auto; }
 .role-grid { display: grid; grid-template-columns: max-content 1fr; gap: 8px 12px; align-items: center; }
 .checks.one-col { grid-template-columns: 1fr; max-height: 340px; overflow: auto; }
+.checks label[hidden] { display: none; }
 .actions #co-delete, .actions #pv-delete { margin-right: auto; }
 @media (max-width: 560px) {
   .row-item { grid-template-columns: 1fr; }

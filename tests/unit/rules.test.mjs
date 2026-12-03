@@ -117,4 +117,22 @@ describe('credential rules', () => {
     expect(go(['cts1', 'dante1', 'e1', 'e2'], ['ANP']).N.met).toBe(true);
     expect(go([], []).B.granted_by).toBeNull();
   });
+
+  it('a higher-level course also counts the lower levels it requires, in chains, and cycles stop', () => {
+    const d = { ...defs, implies: [{ course_id: 'dante2', implied_course_id: 'dante1' }, { course_id: 'dante3', implied_course_id: 'dante2' }, { course_id: 'dante1', implied_course_id: 'dante3' }] };
+    const go = c => evaluate(d, { courses: c, designations: [] });
+    const r = go(['cts1', 'dante2', 'e1', 'e2']);
+    expect(r.B.core[1]).toMatchObject({ course_id: 'dante1', met: true, via: 'implied', from: 'dante2' });
+    expect(r.B.met).toBe(true);
+    expect(r.N.core[1]).toMatchObject({ course_id: 'dante2', via: 'upload' });
+    // Level 3 counts 2 and (through 2) 1; the cycle back to 3 does nothing.
+    const r3 = go(['cts1', 'dante3', 'e1', 'e2']);
+    expect(r3.B.core[1]).toMatchObject({ met: true, via: 'implied', from: 'dante3' });
+    expect(r3.N.core[1]).toMatchObject({ met: true, via: 'implied', from: 'dante3' });
+    // Its own upload wins over being implied; AVIXA coverage carries on down the chain.
+    expect(go(['dante1', 'dante2']).B.core[1].via).toBe('upload');
+    const viaAvixa = evaluate({ ...d, coverage: [{ designation_id: 'CTS', course_id: 'dante2' }] }, { courses: [], designations: ['CTS'] });
+    expect(viaAvixa.B.core[1]).toMatchObject({ met: true, via: 'implied', from: 'dante2' });
+    expect(go([]).B.core[1].met).toBe(false);
+  });
 });

@@ -142,8 +142,9 @@ function credentialBlock(c, ctx) {
 }
 
 // One row's status chip, note and buttons, from what satisfies it (or the best upload to show).
-function rowState(courseIds, satisfiedBy, via, designationId, ctx) {
+function rowState(courseIds, satisfiedBy, via, designationId, ctx, from) {
   if (via === 'designation') return { chip: `<span class="chip s-verified">Covered by ${esc(ctx.desig[designationId]?.code || 'AVIXA')}</span>`, sub: null, upload: false };
+  if (via === 'implied') return { chip: `<span class="chip s-verified" title="${esc(ctx.course[from]?.name || '')}">Counted through ${esc(ctx.course[from]?.name || 'a higher level')}</span>`, sub: null, upload: false };
   const show = satisfiedBy ? itemStatus(satisfiedBy, ctx.submissions)
     : courseIds.map(id => itemStatus(id, ctx.submissions)).find(x => x.status !== 'none') || { status: 'none', submission: null };
   const s = show.submission;
@@ -159,7 +160,7 @@ function rowState(courseIds, satisfiedBy, via, designationId, ctx) {
 function coreRow(r, ctx) {
   const main = ctx.course[r.course_id];
   const options = [r.course_id, ...r.alternatives].filter(id => ctx.course[id]);
-  const st = rowState(options, r.satisfied_by, r.via, r.designation_id, ctx);
+  const st = rowState(options, r.satisfied_by, r.via, r.designation_id, ctx, r.from);
   const usedAlt = r.satisfied_by && r.satisfied_by !== r.course_id ? ctx.course[r.satisfied_by] : null;
   const s = st.sub;
   const meta = [main?.provider, hours(main?.hours)].filter(Boolean).join(' · ');
@@ -192,7 +193,7 @@ function grantNote(c, ctx) {
 
 function electiveRow(e, ctx) {
   const c = ctx.course[e.course_id];
-  const st = rowState([e.course_id], e.done && e.via === 'upload' ? e.course_id : null, e.via, e.designation_id, ctx);
+  const st = rowState([e.course_id], e.done && e.via === 'upload' ? e.course_id : null, e.via, e.designation_id, ctx, e.from);
   const s = st.sub;
   const meta = [c?.provider, hours(c?.hours)].filter(Boolean).join(' · ');
   return `<li class="row-item">

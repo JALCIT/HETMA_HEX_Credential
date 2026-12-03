@@ -184,7 +184,7 @@ export async function setRole(req, env, ctx, user, { id }) {
 /** GET /api/admin/program — everything, including hidden courses. */
 export async function getProgram(req, env) {
   const db = env.DB;
-  const [types, courses, providers, links, alts, designations, coverage, used, grants] = await db.batch([
+  const [types, courses, providers, links, alts, designations, coverage, used, grants, implies] = await db.batch([
     db.prepare('select id, key, name, description, sort_order, electives_required, electives_hours, prerequisite_id, badge_id from credential_types order by sort_order, name'),
     db.prepare('select id, provider_id, name, url, hours, notes, is_active from courses order by name collate nocase'),
     db.prepare('select id, name, website_url from providers order by name collate nocase'),
@@ -194,10 +194,11 @@ export async function getProgram(req, env) {
     db.prepare('select designation_id, course_id from designation_courses'),
     db.prepare('select course_id, count(*) as n from submissions where course_id is not null group by course_id'),
     db.prepare('select designation_id, credential_type_id from designation_grants'),
+    db.prepare('select course_id, implied_course_id from course_implies'),
   ]);
   return json({
     ok: true, types: types.results, courses: courses.results.map(c => bools(c, ['is_active'])), providers: providers.results,
-    links: links.results, alternatives: alts.results, designations: designations.results, coverage: coverage.results, grants: grants.results,
+    links: links.results, alternatives: alts.results, designations: designations.results, coverage: coverage.results, grants: grants.results, implies: implies.results,
     uploads: Object.fromEntries(used.results.map(u => [u.course_id, u.n])),
   });
 }
@@ -342,10 +343,24 @@ async function courseExtras(env, user, courseId, body) {
       stmts.push(auditStmt(db, { actor: user.id, action: 'remove_coverage', targetType: 'designation_courses', targetId: courseId, details: { designation_id: d, course_id: courseId } }));
     }
   }
+  if (Array.isArray(body.implies)) {
+    // "Also counts as": doing this course counts these (lower-level) courses too.
+    const valid = new Set((await db.prepare('select id from courses').all()).results.map(c => c.id));
+    const want = new Set(body.implies.filter(c => valid.has(c) && c !== courseId));
+    const have = new Set((await db.prepare('select implied_course_id from course_implies where course_id = ?').bind(courseId).all()).results.map(r => r.implied_course_id));
+    for (const c of want) if (!have.has(c)) {
+      stmts.push(db.prepare('insert or ignore into course_implies (course_id, implied_course_id) values (?, ?)').bind(courseId, c));
+      stmts.push(auditStmt(db, { actor: user.id, action: 'add_implies', targetType: 'course_implies', targetId: courseId, details: { course_id: courseId, implied_course_id: c } }));
+    }
+    for (const c of have) if (!want.has(c)) {
+      stmts.push(db.prepare('delete from course_implies where course_id = ? and implied_course_id = ?').bind(courseId, c));
+      stmts.push(auditStmt(db, { actor: user.id, action: 'remove_implies', targetType: 'course_implies', targetId: courseId, details: { course_id: courseId, implied_course_id: c } }));
+    }
+  }
   return stmts;
 }
 
-/** POST /api/admin/courses { name, provider_id, url, hours, notes, roles: { typeId: role }, covered_by: [designation ids] } */
+/** POST /api/admin/courses { name, provider_id, url, hours, notes, roles: { typeId: role }, covered_by: [designation ids], implies: [course ids] } */
 export async function createCourse(req, env, ctx, user) {
   const body = await readJson(req);
   const { values, error } = await courseValues(env, body);

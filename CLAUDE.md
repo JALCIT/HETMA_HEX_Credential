@@ -1,10 +1,10 @@
 # HEx Credential — project brief for Claude
 
-Read this first in every session. Last updated: 2026-12-02.
+Read this first in every session. Last updated: 2026-12-03.
 
 ## What this is
 
-The HEx Credential site at **https://hex-credential.hetma.workers.dev** (hex.hetma.org later). HETMA community members sign in with their Mighty account (community.hetma.org), earn stackable credentials (HEx Basic, then HEx Networking and HEx Audio) by uploading vendor training certificates for each credential's core courses plus 12 elective hours. A current AVIXA CTS/CTS-D/CTS-I meets all of HEx Basic and ANP meets all of HEx Networking (prerequisite still applies); AVIXA credentials can also cover single courses. Each HEx credential and each current AVIXA credential is a Mighty badge; HEx credentials also get a public credential page. Program source: HETMA's `HEX_Training_Resources.xlsx` (Dec 2026), seeded by migration 0003; admins change it in Admin → Credentials / Courses. Honor system: uploads count once the member attests they're genuine; admins audit, verify and revoke.
+The HEx Credential site at **https://hex-credential.hetma.workers.dev** (hex.hetma.org later). HETMA community members sign in with their Mighty account (community.hetma.org), earn stackable credentials (HEx Basic, then HEx Networking and HEx Audio) by uploading vendor training certificates for each credential's core courses plus 12 elective hours. A current AVIXA CTS/CTS-D/CTS-I meets all of HEx Basic and ANP meets all of HEx Networking (prerequisite still applies); AVIXA credentials can also cover single courses. A higher-level course also counts the lower levels it requires (`course_implies`, followed in chains: Q-SYS Two → One, Dante 3 → 2 → 1, Netgear AV 3 → 2 → 1, Shure Pro Audio 3 → 2 → 1; Admin → Courses → Edit → Also counts as). Each HEx credential and each current AVIXA credential is a Mighty badge; HEx credentials also get a public credential page. Program source: HETMA's `HEX_Training_Resources.xlsx` (Dec 2026), seeded by migration 0003; admins change it in Admin → Credentials / Courses. Honor system: uploads count once the member attests they're genuine; admins audit, verify and revoke.
 
 Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (certificate files), a cron every 15 minutes. Moved off Supabase + Vercel in December 2026 (Supabase's free plan kept pausing). The Event Passport is still on Supabase, so merging the two later means porting one of them.
 
@@ -30,7 +30,7 @@ Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (cer
 ## Layout
 
 - `worker/index.js` routes + scheduled job · `worker/lib/` (`mighty.js` sign-in/tier/badge, `session.js`, `rules.js` pure credential rules, `credential.js` loads data + records status, `audit.js`, `ratelimit.js`, `util.js`) · `worker/routes/` (`member.js`, `public.js`, `admin.js`, `testhooks.js` local-only)
-- `migrations/0001_initial.sql` base schema · `0002` old placeholder areas (replaced) · `0003_stackable_credentials.sql` credentials, courses, AVIXA coverage + seed from the spreadsheet · `0004_avixa_grants_hours_badges.sql` AVIXA credentials meeting whole HEx credentials, elective hours, AVIXA badge state
+- `migrations/0001_initial.sql` base schema · `0002` old placeholder areas (replaced) · `0003_stackable_credentials.sql` credentials, courses, AVIXA coverage + seed from the spreadsheet · `0004_avixa_grants_hours_badges.sql` AVIXA credentials meeting whole HEx credentials, elective hours, AVIXA badge state · `0005_course_implies.sql` “also counts as” links between course levels
 - `src/main.js` router + sign-in page · `src/shell.js` · `src/api.js` fetch calls · `src/pages/` member, admin, public · `src/lib/credential.js` (pure, unit tested)
 - `public/_headers` CSP and security headers for the pages
 - `dev/start.sh` local stack (wrangler dev + `dev/mock-mighty.mjs` + `dev/seed-demo.mjs`), `dev/signin.mjs` shared sign-in driver
@@ -40,13 +40,13 @@ Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (cer
 ```bash
 npm install
 npm run stack:start      # fresh local D1/R2 + Worker on :8787 + mock Mighty + demo members
-npm test && npm run test:integration && npm run stack:start && npm run test:e2e   # 25 unit, 49 integration, 10 e2e (e2e: set CHROMIUM_PATH to a full Chromium; the headless shell can't open PDF tabs)
+npm test && npm run test:integration && npm run stack:start && npm run test:e2e   # 26 unit, 50 integration, 11 e2e (e2e: set CHROMIUM_PATH to a full Chromium; the headless shell can't open PDF tabs)
 ```
 Run `stack:start` before integration tests and again before e2e. `stack:start` prints "Worker didn't start" if the port is taken; run `npm run stack:stop` first.
 
 ## Open items
 
 - Hours missing on 14 courses (they add 0 elective hours until set in Admin → Courses).
-- AVIXA badges: create in Mighty (art in `docs/badge-art/AVIXA-*`), then set IDs in Admin → Credentials → AVIXA credentials.
+- AVIXA badges are live in Mighty: CTS `25873454`, CTS-D `25873465`, CTS-I `25873472`, ANP `25873477`.
 - Confirm on real Mighty: Dustin's account shows no tier (likely: hosts aren't on a plan; sign-in logs the plan IDs); join page honours `from=`.
 - Not built: Mighty webhooks for tier changes, PDF credential or email, embedding in Mighty (would need `frame-ancestors` and a popup sign-in).

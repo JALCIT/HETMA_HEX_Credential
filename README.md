@@ -21,7 +21,7 @@ Everything is one **Cloudflare Worker** on one address:
 | `src/` (Vite + vanilla JS) | The pages: sign-in, member dashboard, admin workspace, public credential page. |
 | Scheduled job (every 15 min) | Re-checks credentials (expired uploads and AVIXA proof), finishes Mighty badge updates, clears old sign-in records. |
 
-A credential is **active** when every core course is done (the course itself, a course accepted instead of it, or an AVIXA credential that covers it), enough electives are done that aren't already used for a core course in that credential, and its prerequisite (HEx Basic) is active. One upload counts toward every credential that uses the course. When that stops being true (an upload revoked or expired, AVIXA proof expired, or the requirements changed) it becomes **inactive** and its badge is removed.
+A credential is **active** when every core course is done (the course itself, a course accepted instead of it, a higher-level course that also counts as it, e.g. Q-SYS Level Two counts Level One, or an AVIXA credential that covers it), enough electives are done that aren't already used for a core course in that credential, and its prerequisite (HEx Basic) is active. One upload counts toward every credential that uses the course. When that stops being true (an upload revoked or expired, AVIXA proof expired, or the requirements changed) it becomes **inactive** and its badge is removed.
 
 ## Screens
 
@@ -59,11 +59,11 @@ npm run stack:stop
 
 ```bash
 npm test                  # unit: credential rules, course status, file checks, PKCE, cookies, tier mapping
-npm run stack:start && npm run test:integration   # 49 tests against the real Worker
+npm run stack:start && npm run test:integration   # 50 tests against the real Worker
 npm run stack:start && npm run test:e2e           # 10 Playwright tests, phone + desktop (set CHROMIUM_PATH if needed)
 ```
 
-Integration tests cover sign-in (PKCE, issuer check, single-use state, login CSRF, cancel, join, first super admin), sessions (hashed, sign-out, expiry), cross-site request refusal, upload validation (attestation, provider/dates/area, file type by first bytes), file access (owner/staff only), credentials earned/ended (core + electives, AVIXA coverage, courses accepted instead, no double-counting, HEx Basic prerequisite, revoke, expiry, program changes, scheduled job), the public page, admin verify/revoke/restore with reasons and audit, self-review rules, the last super admin, credential and course management (core/elective moves, alternatives, coverage, delete or hide), per-credential badges through Mighty, and the test hooks staying closed. GitHub Actions can run everything on each push: move `ci/ci.yml` to `.github/workflows/ci.yml`.
+Integration tests cover sign-in (PKCE, issuer check, single-use state, login CSRF, cancel, join, first super admin), sessions (hashed, sign-out, expiry), cross-site request refusal, upload validation (attestation, provider/dates/area, file type by first bytes), file access (owner/staff only), credentials earned/ended (core + electives, AVIXA coverage, courses accepted instead, higher levels counting lower ones, no double-counting, HEx Basic prerequisite, revoke, expiry, program changes, scheduled job), the public page, admin verify/revoke/restore with reasons and audit, self-review rules, the last super admin, credential and course management (core/elective moves, alternatives, coverage, “also counts as”, delete or hide), per-credential badges through Mighty, and the test hooks staying closed. GitHub Actions can run everything on each push: move `ci/ci.yml` to `.github/workflows/ci.yml`.
 
 ## Known limitations
 
