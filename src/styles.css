@@ -251,3 +251,12 @@ table.data { width: 100%; border-collapse: collapse; font-size: 15px; }
 .avixa-cell:hover, .avixa-cell:focus-visible { border-color: var(--line); background: var(--sunken); }
 .avixa-edit svg { width: 15px; height: 15px; color: var(--muted); opacity: .6; }
 .avixa-cell:hover .avixa-edit svg { opacity: 1; }
+
+/* credential badge artwork */
+.badge-img { width: 72px; height: 72px; object-fit: contain; flex: none; filter: drop-shadow(0 2px 6px rgba(0,0,0,.25)); }
+.earned-head .badge-img { background: none; padding: 0; border-radius: 0; }
+.mini .badge-img { width: 76px; height: 76px; }
+.cred-head .badge-img { width: 112px; height: 112px; }
+.badge-sm { width: 44px; height: 44px; object-fit: contain; flex: none; }
+.badge-sm.dim { filter: grayscale(1); opacity: .45; }
+.type-name { display: flex; align-items: center; gap: 10px; }

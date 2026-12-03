@@ -6,7 +6,7 @@ import { evaluateMember } from '../lib/credential.js';
 
 export async function publicCredential(req, env, ctx, user, { slug }) {
   if (!/^[0-9a-f]{24}$/.test(slug || '')) return json({ found: false });
-  const c = await env.DB.prepare(`select mc.user_id, mc.credential_type_id, mc.status, mc.earned_at, mc.first_earned_at, u.full_name, t.name as credential_name, t.description
+  const c = await env.DB.prepare(`select mc.user_id, mc.credential_type_id, mc.status, mc.earned_at, mc.first_earned_at, u.full_name, t.key, t.name as credential_name, t.description
                                     from member_credentials mc join users u on u.id = mc.user_id join credential_types t on t.id = mc.credential_type_id
                                    where mc.slug = ?`).bind(slug).first();
   if (!c) return json({ found: false });
@@ -23,7 +23,7 @@ export async function publicCredential(req, env, ctx, user, { slug }) {
     electives = r.electives.filter(e => e.counted).map(e => names[e.course_id]).filter(Boolean);
   }
   return json({
-    found: true, name: c.full_name, credential: c.credential_name, description: c.description,
+    found: true, name: c.full_name, key: c.key, credential: c.credential_name, description: c.description,
     status: active ? 'active' : 'inactive', earned_at: c.earned_at, first_earned_at: c.first_earned_at, core, electives,
   }, 200, { 'Cache-Control': 'public, max-age=60' });
 }

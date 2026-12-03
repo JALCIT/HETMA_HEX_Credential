@@ -3,6 +3,10 @@
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const FILE_TYPES = { 'application/pdf': 'PDF', 'image/png': 'PNG', 'image/jpeg': 'JPG' };
 
+/** Badge artwork for a credential key (basic, networking, audio), or '' if there isn't one. */
+const BADGES = new Set(['basic', 'networking', 'audio']);
+export const badgeSrc = key => (BADGES.has(key) ? `/assets/badges/hex-${key}.png` : '');
+
 export const today = () => new Date().toISOString().slice(0, 10);
 export const isExpired = (s, on = today()) => Boolean(s.expires_on && s.expires_on < on);
 

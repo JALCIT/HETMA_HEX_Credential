@@ -4,7 +4,7 @@ import { loadMe, submitCertificate, fileUrl } from '../api.js';
 import { shell } from '../shell.js';
 import { esc, icon, toast, openModal, closeModal, busy, safeUrl } from '../lib/dom.js';
 import { openFile } from '../lib/open.js';
-import { itemStatus, progressOf, fmtDate, checkFile, today, credentialId } from '../lib/credential.js';
+import { itemStatus, progressOf, fmtDate, checkFile, today, credentialId, badgeSrc } from '../lib/credential.js';
 
 const LABEL = { none: 'Not started', uploaded: 'Uploaded', verified: 'Verified by HETMA', expired: 'Expired', revoked: 'Revoked by HETMA' };
 const TIER = { higher_ed: 'Higher Ed Hub', general: 'General member', none: '' };
@@ -52,7 +52,7 @@ function draw(page, me, params, openKey) {
         <p class="fine">Each credential needs all of its core courses plus a number of electives. One certificate counts toward every credential that uses that course. Uploads count as soon as you submit them; HETMA spot-checks certificates and may revoke any that aren’t genuine.</p>
       </div>
       <div class="minis">${credentials.map(c => { const p = progressOf(c.progress); return `
-        <a class="mini" href="#cred-${esc(c.key)}" data-jump="${esc(c.key)}">${ring(p.done, p.total, 76)}
+        <a class="mini" href="#cred-${esc(c.key)}" data-jump="${esc(c.key)}">${badgeSrc(c.key) && c.status === 'active' ? `<img class="badge-img" src="${esc(badgeSrc(c.key))}" alt="${esc(c.name)} badge" width="76" height="76">` : ring(p.done, p.total, 76)}
           <span><b>${esc(c.name)}</b><span class="fine">${c.status === 'active' ? 'Earned' : !c.progress.prerequisiteMet && c.prerequisite_id ? `After ${esc(typeName[c.prerequisite_id] || 'its prerequisite')}` : `${p.total - p.done} to go`}</span></span></a>`; }).join('')}
       </div>
     </section>
@@ -86,7 +86,7 @@ function draw(page, me, params, openKey) {
 function earnedCard(c) {
   const url = `${location.origin}/#/c/${c.slug}`;
   return `<section class="earned" aria-label="${esc(c.name)} earned">
-    <div class="earned-head"><img src="/assets/hetma-logo.svg" alt="" width="52" height="52"><div>
+    <div class="earned-head"><img class="${badgeSrc(c.key) ? 'badge-img' : ''}" src="${esc(badgeSrc(c.key) || '/assets/hetma-logo.svg')}" alt="${esc(c.name)} badge" width="72" height="72"><div>
       <p class="eyebrow">Earned ${fmtDate(c.earned_at)}</p>
       <h2>You’ve earned ${esc(c.name)}</h2></div></div>
     <p>It’s on your community profile as a badge. Share your credential page, or add it to LinkedIn: <b>Add profile section → Licenses &amp; certifications</b>, with <b>HETMA</b> as the issuing organization, <b>${esc(credentialId(c.slug, c.earned_at))}</b> as the credential ID and the link below as the credential URL.</p>
@@ -127,7 +127,7 @@ function credentialBlock(c, ctx) {
     : c.status === 'inactive' ? '<span class="chip s-expired">No longer active</span>'
     : `<span class="chip s-none">${prog.done} of ${prog.total}</span>`;
   return `<details class="cred-block card" id="cred-${esc(c.key)}" data-key="${esc(c.key)}" ${ctx.open ? 'open' : ''}>
-    <summary><span class="cred-title"><span class="block-title">${esc(c.name)}</span>${status}</span>
+    <summary><span class="cred-title">${badgeSrc(c.key) ? `<img class="badge-sm ${c.status === 'active' ? '' : 'dim'}" src="${esc(badgeSrc(c.key))}" alt="" width="44" height="44">` : ''}<span class="block-title">${esc(c.name)}</span>${status}</span>
       <span class="fine">${esc(c.description || '')}</span></summary>
     ${locked ? `<div class="notice">${icon('lock')}<span>Earn ${esc(ctx.typeName[c.prerequisite_id] || 'the prerequisite')} first. You can upload these now; they’ll count as soon as you have it.</span></div>` : ''}
     <h3 class="sub">Core courses <span class="fine">· ${p.coreMet} of ${p.coreTotal} done, all required</span></h3>

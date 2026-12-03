@@ -4,7 +4,7 @@ import { admin, fileUrl } from '../api.js';
 import { shell, go } from '../shell.js';
 import { esc, icon, toast, openModal, closeModal, busy, safeUrl } from '../lib/dom.js';
 import { openFile } from '../lib/open.js';
-import { fmtDate } from '../lib/credential.js';
+import { fmtDate, badgeSrc } from '../lib/credential.js';
 
 const TABS = [
   ['uploads', 'Uploads'], ['members', 'Members'], ['credentials', 'Credentials'], ['courses', 'Courses & providers'], ['team', 'Team'], ['audit', 'Audit log'],
@@ -288,7 +288,7 @@ function typeCard(t, p, ix, isSuper) {
       <option value="core" ${l.role === 'core' ? 'selected' : ''}>Core</option><option value="elective" ${l.role === 'elective' ? 'selected' : ''}>Elective</option><option value="">Remove</option></select>`;
   const nameCell = l => { const c = ix.course[l.course_id]; return `<b>${esc(c.name)}</b>${c.is_active ? '' : ' <span class="chip s-none">Hidden</span>'}<div class="fine">${esc(ix.provider[c.provider_id]?.name || '')}${c.hours ? ` · ${hrs(c.hours)}` : ''}</div>`; };
   return `<section class="card type-card">
-    <div class="type-head"><div><h2 class="block-title">${esc(t.name)}</h2><p class="fine">${esc(t.description || '')}</p>
+    <div class="type-head"><div><h2 class="block-title type-name">${badgeSrc(t.key) ? `<img class="badge-sm" src="${esc(badgeSrc(t.key))}" alt="" width="44" height="44">` : ''}${esc(t.name)}</h2><p class="fine">${esc(t.description || '')}</p>
       <p class="fine"><b>${core.length}</b> core · <b>${t.electives_required}</b> of ${activeElectives} electives needed${prereq ? ` · requires <b>${esc(prereq.name)}</b>` : ''} · Mighty badge ${t.badge_id ? `<span class="mono">${esc(t.badge_id)}</span>` : '<b>not set</b>'}</p></div>
       <button class="btn small" type="button" data-edit-type="${esc(t.id)}">${icon('edit')}Edit</button></div>
     ${activeElectives < t.electives_required ? `<div class="notice warn">${icon('info')}<span>Only ${activeElectives} electives are available but ${t.electives_required} are needed, so no one can earn ${esc(t.name)}. Add electives or lower the number needed.</span></div>` : ''}

@@ -3,7 +3,7 @@
 import { publicCredential } from '../api.js';
 import { shell } from '../shell.js';
 import { esc, icon, toast } from '../lib/dom.js';
-import { fmtDate, credentialId } from '../lib/credential.js';
+import { fmtDate, credentialId, badgeSrc } from '../lib/credential.js';
 
 export async function renderPublic(slug) {
   const main = shell('<p class="loading">Checking this credential…</p>');
@@ -20,7 +20,7 @@ export async function renderPublic(slug) {
   main.innerHTML = `
     <article class="credential ${active ? '' : 'inactive'}">
       <div class="cred-head">
-        <img src="/assets/hetma-logo.svg" alt="HETMA" width="72" height="72">
+        ${active && badgeSrc(c.key) ? `<img class="badge-img" src="${esc(badgeSrc(c.key))}" alt="${esc(c.credential)} badge" width="112" height="112">` : '<img src="/assets/hetma-logo.svg" alt="HETMA" width="72" height="72">'}
         <div><p class="eyebrow">${active ? 'Verified HETMA credential' : 'HETMA credential'}</p>
           <h1 class="cred-name">${esc(c.name || 'HETMA member')}</h1></div>
       </div>
