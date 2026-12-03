@@ -23,7 +23,7 @@ Cloudflare → Storage & databases → D1 → `hex-credential` (ID `10e67e7c-337
 
 ## 4. Secrets
 
-Cloudflare → Workers & Pages → `hex-credential` → Settings → **Variables and secrets** → Add → type **Secret**:
+Cloudflare → Workers & Pages → `hex-credential` → Settings → **Variables and secrets** → Add → type **Secret**. Use type Secret, not Text: every deploy from GitHub replaces Text variables with the list in `wrangler.jsonc`, so a key saved as Text disappears on the next push and sign-in says "Mighty sign-in is not configured yet."
 
 | Name | Value |
 |---|---|
