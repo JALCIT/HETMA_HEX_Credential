@@ -96,3 +96,28 @@ test('a super admin adds a course with AVIXA coverage, then deletes it and its p
   await page.getByRole('button', { name: 'Click again to delete' }).click();
   await expect(page.getByText('Example Academy was deleted.')).toBeVisible();
 });
+
+test('an admin picks which AVIXA credentials cover a course by clicking its AVIXA cell', async ({ page }) => {
+  await signInAs(page, 1004);
+  await page.goto('/#/admin/credentials');
+  const net = page.locator('section.type-card', { has: page.getByRole('heading', { name: 'HEx Networking' }) });
+  const cell = net.locator('tr', { hasText: 'AVoIP Foundations' }).getByRole('button', { name: /AVIXA credentials that cover AVoIP Foundations/ });
+  await expect(cell).toContainText('None');
+  await cell.click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('checkbox', { name: /CTS-D/ }).check();
+  await dialog.getByRole('checkbox', { name: /CTS-I/ }).check();
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText(/AVoIP Foundations: covered by CTS-D, CTS-I/)).toBeVisible();
+  await expect(cell).toContainText('CTS-D');
+  await expect(cell).toContainText('CTS-I');
+  // Same course on the Courses tab; take one off there.
+  await page.goto('/#/admin/courses');
+  const row = page.locator('tr', { hasText: 'AVoIP Foundations' });
+  await row.getByRole('button', { name: /AVIXA credentials that cover/ }).click();
+  await page.getByRole('dialog').getByRole('checkbox', { name: /CTS-D/ }).uncheck();
+  await page.getByRole('dialog').getByRole('checkbox', { name: /CTS-I/ }).uncheck();
+  await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText(/AVoIP Foundations: no AVIXA coverage/)).toBeVisible();
+  await expect(row.getByRole('button', { name: /AVIXA credentials that cover/ })).toContainText('None');
+});

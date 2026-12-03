@@ -40,7 +40,7 @@ Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (cer
 ```bash
 npm install
 npm run stack:start      # fresh local D1/R2 + Worker on :8787 + mock Mighty + demo members
-npm test && npm run test:integration && npm run stack:start && npm run test:e2e   # 22 unit, 45 integration, 9 e2e (e2e: set CHROMIUM_PATH to a full Chromium; the headless shell can't open PDF tabs)
+npm test && npm run test:integration && npm run stack:start && npm run test:e2e   # 22 unit, 46 integration, 10 e2e (e2e: set CHROMIUM_PATH to a full Chromium; the headless shell can't open PDF tabs)
 ```
 Run `stack:start` before integration tests and again before e2e. `stack:start` prints "Worker didn't start" if the port is taken; run `npm run stack:stop` first.
 

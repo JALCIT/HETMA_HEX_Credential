@@ -373,6 +373,17 @@ export async function updateCourse(req, env, ctx, user, { id }) {
   return json({ ok: true, id, recheck: extra.length || 'is_active' in changes ? await recheckEveryone(env) : null });
 }
 
+/** PUT /api/admin/courses/:id/coverage { designation_ids } — which AVIXA credentials cover this course. */
+export async function setCoverage(req, env, ctx, user, { id }) {
+  if (!(await loadCourse(env, id))) return fail('not_found', 'That course no longer exists.');
+  const ids = (await readJson(req)).designation_ids;
+  if (!Array.isArray(ids)) return fail('invalid', 'Pick the AVIXA credentials that cover this course (or none).');
+  const stmts = await courseExtras(env, user, id, { covered_by: ids });
+  if (!stmts.length) return json({ ok: true, recheck: null });
+  await env.DB.batch(stmts);
+  return json({ ok: true, recheck: await recheckEveryone(env) });
+}
+
 /** DELETE /api/admin/courses/:id — super admins. Courses with uploads are hidden instead. */
 export async function deleteCourse(req, env, ctx, user, { id }) {
   if (user.role !== 'super_admin') return forbidden('Only super admins can delete courses.');

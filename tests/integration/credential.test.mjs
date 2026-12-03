@@ -368,6 +368,33 @@ describe('managing credentials and courses', () => {
     expect((await m.upload(used)).data).toMatchObject({ error: 'unknown_course' });
   });
 
+  it('AVIXA coverage is set per course (one, several or none), audited, and re-checks credentials', async () => {
+    const admin = await newAdmin();
+    const avoip = P.course('AVoIP Foundations');
+    const m = await member();
+    expect((await m.put(`/api/admin/courses/${avoip}/coverage`, { designation_ids: [] })).status).toBe(403);
+    expect((await admin.put(`/api/admin/courses/${uuid()}/coverage`, { designation_ids: [] })).data).toMatchObject({ error: 'not_found' });
+    expect((await admin.put(`/api/admin/courses/${avoip}/coverage`, {})).data).toMatchObject({ error: 'invalid' });
+    // A member with CTS-D proof gets AVoIP Foundations once CTS-D covers it.
+    await complete(m, 'basic', P);
+    await complete(m, 'networking', P, { skip: [avoip] });
+    await m.upload({ designation_id: P.designation('CTS-D') }, { expires_on: '2029-01-01' });
+    expect(await credOf(m.id, 'networking')).toBeUndefined();
+    try {
+      const r = (await admin.put(`/api/admin/courses/${avoip}/coverage`, { designation_ids: [P.designation('CTS-D'), P.designation('CTS-I'), uuid()] })).data;
+      expect(r).toMatchObject({ ok: true, recheck: { changed: expect.any(Number) } });
+      expect((await sql('select designation_id from designation_courses where course_id = ? order by designation_id', [avoip])).map(x => x.designation_id).sort())
+        .toEqual([P.designation('CTS-D'), P.designation('CTS-I')].sort());
+      expect((await credOf(m.id, 'networking')).status).toBe('active');
+      expect((await admin.put(`/api/admin/courses/${avoip}/coverage`, { designation_ids: [P.designation('CTS-D'), P.designation('CTS-I')] })).data).toMatchObject({ ok: true, recheck: null }); // no change
+      const log = await sql("select action, details from audit_log where actor = ? and action in ('add_coverage', 'remove_coverage')", [admin.id]);
+      expect(log).toHaveLength(2);
+    } finally {
+      await admin.put(`/api/admin/courses/${avoip}/coverage`, { designation_ids: [] });
+    }
+    expect((await credOf(m.id, 'networking')).status).toBe('inactive');
+  });
+
   it('providers: names are unique; a provider with courses can’t be deleted', async () => {
     const admin = await newAdmin('admin'), sup = await newAdmin('super_admin');
     const name = `Provider ${uuid()}`;

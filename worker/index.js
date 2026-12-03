@@ -35,6 +35,7 @@ const ROUTES = [
   ['POST', '/api/admin/courses', admin.createCourse, 'staff'],
   ['PUT', '/api/admin/courses/:id', admin.updateCourse, 'staff'],
   ['DELETE', '/api/admin/courses/:id', admin.deleteCourse, 'staff'],
+  ['PUT', '/api/admin/courses/:id/coverage', admin.setCoverage, 'staff'],
   ['POST', '/api/admin/providers', admin.createProvider, 'staff'],
   ['PUT', '/api/admin/providers/:id', admin.updateProvider, 'staff'],
   ['DELETE', '/api/admin/providers/:id', admin.deleteProvider, 'staff'],

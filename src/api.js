@@ -69,6 +69,7 @@ export const admin = {
   createCourse: values => post('/api/admin/courses', values),
   updateCourse: (id, values) => put(`/api/admin/courses/${id}`, values),
   deleteCourse: id => del(`/api/admin/courses/${id}`),
+  setCoverage: (id, designationIds) => put(`/api/admin/courses/${id}/coverage`, { designation_ids: designationIds }),
   createProvider: values => post('/api/admin/providers', values),
   updateProvider: (id, values) => put(`/api/admin/providers/${id}`, values),
   deleteProvider: id => del(`/api/admin/providers/${id}`),

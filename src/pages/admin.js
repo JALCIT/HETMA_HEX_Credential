@@ -208,6 +208,38 @@ function indexProgram(p) {
 }
 const hrs = h => `${Number(h)} hr${Number(h) === 1 ? '' : 's'}`;
 const avixaChips = codes => codes.map(c => `<span class="chip s-uploaded">${esc(c)}</span>`).join(' ');
+// Clickable AVIXA cell: shows which AVIXA credentials cover the course; click to change.
+const avixaCell = (ix, courseId) => {
+  const codes = ix.coveredBy(courseId);
+  return `<button type="button" class="avixa-cell" data-avixa="${esc(courseId)}" aria-label="AVIXA credentials that cover ${esc(ix.course[courseId]?.name || 'this course')}: ${esc(codes.join(', ') || 'none')}. Change">
+    ${codes.length ? avixaChips(codes) : '<span class="fine">None</span>'}<span class="avixa-edit">${icon('edit')}</span></button>`;
+};
+function wireCoverage(body, p, ix, after) {
+  body.querySelectorAll('[data-avixa]').forEach(b => b.addEventListener('click', () => editCoverage(p, ix, b.dataset.avixa, after)));
+}
+function editCoverage(p, ix, courseId, after) {
+  const c = ix.course[courseId];
+  const covered = new Set(p.coverage.filter(x => x.course_id === courseId).map(x => x.designation_id));
+  const usedIn = p.links.filter(l => l.course_id === courseId).map(l => p.types.find(t => t.id === l.credential_type_id)?.name).filter(Boolean);
+  const m = openModal('AVIXA credentials that cover this course', c.name, `
+    <form id="cv-form" class="form" novalidate>
+      <p class="fine">Members who upload proof of a ticked AVIXA credential get credit for <b>${esc(c.name)}</b> without a separate certificate${usedIn.length ? `, in ${esc(usedIn.join(', '))}` : ''}. Tick one, several or none.</p>
+      <div class="checks one-col">${p.designations.map(d => `<label class="check"><input type="checkbox" name="cover" value="${esc(d.id)}" ${covered.has(d.id) ? 'checked' : ''}> <b>${esc(d.code)}</b> <span class="fine">${esc(d.name)}</span></label>`).join('')}</div>
+      <p class="form-error" id="cv-error" hidden></p>
+      <div class="actions"><button type="button" class="btn ghost" data-cancel>Cancel</button><button type="submit" class="btn primary">Save</button></div>
+    </form>`);
+  const form = m.querySelector('#cv-form');
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    busy(form.querySelector('button[type=submit]'), async () => {
+      const ids = [...form.querySelectorAll('input[name=cover]:checked')].map(i => i.value);
+      const r = await admin.setCoverage(courseId, ids).catch(err => ({ ok: false, message: err.message }));
+      if (!r.ok) { const el = form.querySelector('#cv-error'); el.textContent = r.message; el.hidden = false; return; }
+      const codes = p.designations.filter(d => ids.includes(d.id)).map(d => d.code);
+      closeModal(); toast(`${c.name}: ${codes.length ? `covered by ${codes.join(', ')}` : 'no AVIXA coverage'}.${recheckNote(r.recheck)}`); after();
+    });
+  });
+}
 
 // ---------------------------------------------------------------- credentials
 async function credentials(body) {
@@ -215,9 +247,10 @@ async function credentials(body) {
   const ix = indexProgram(p);
   const isSuper = me.role === 'super_admin';
   body.innerHTML = `
-    <p class="fine">Each credential needs every <b>core</b> course plus the set number of <b>electives</b>. Use <b>Move</b> to switch a course between core and elective or take it out. A core course can list other courses <b>accepted instead</b>. AVIXA coverage is set per course on the Courses tab. After any change, everyone’s credentials are re-checked and Mighty badges are updated. Every change is in the audit log.</p>
+    <p class="fine">Each credential needs every <b>core</b> course plus the set number of <b>electives</b>. Use <b>Move</b> to switch a course between core and elective or take it out. A core course can list other courses <b>accepted instead</b>. Click a course’s <b>AVIXA</b> cell to choose which AVIXA credentials cover it (this applies everywhere the course is used). After any change, everyone’s credentials are re-checked and Mighty badges are updated. Every change is in the audit log.</p>
     ${p.types.map(t => typeCard(t, p, ix, isSuper)).join('')}`;
   const reload = () => credentials(body);
+  wireCoverage(body, p, ix, reload);
   body.querySelectorAll('[data-edit-type]').forEach(b => b.addEventListener('click', () => editType(p.types.find(t => t.id === b.dataset.editType), p.types, reload)));
   body.querySelectorAll('select[data-move]').forEach(sel => sel.addEventListener('change', async () => {
     const [typeId, courseId] = sel.dataset.move.split('|');
@@ -264,11 +297,11 @@ function typeCard(t, p, ix, isSuper) {
     <div class="table-wrap"><table class="data"><thead><tr><th>Course</th><th>Also accepted instead</th><th>AVIXA</th><th>Move</th></tr></thead><tbody>
       ${core.map(l => `<tr class="${ix.course[l.course_id].is_active ? '' : 'muted'}"><td>${l.label ? `<span class="eyebrow">${esc(l.label)}</span>` : ''}${nameCell(l)}</td>
         <td class="fine">${esc(ix.altsOf(t.id, l.course_id).map(ix.courseLabel).join(', ') || '—')}<div><button class="link-btn small-link" type="button" data-alts="${esc(t.id)}|${esc(l.course_id)}">Edit</button></div></td>
-        <td>${avixaChips(ix.coveredBy(l.course_id)) || '<span class="fine">—</span>'}</td><td>${moveSel(l)}</td></tr>`).join('') || '<tr><td colspan="4" class="fine">No core courses.</td></tr>'}
+        <td>${avixaCell(ix, l.course_id)}</td><td>${moveSel(l)}</td></tr>`).join('') || '<tr><td colspan="4" class="fine">No core courses.</td></tr>'}
     </tbody></table></div>
     <h3 class="sub">Electives</h3>
     <div class="table-wrap"><table class="data"><thead><tr><th>Course</th><th>AVIXA</th><th>Move</th></tr></thead><tbody>
-      ${electives.map(l => `<tr class="${ix.course[l.course_id].is_active ? '' : 'muted'}"><td>${nameCell(l)}</td><td>${avixaChips(ix.coveredBy(l.course_id)) || '<span class="fine">—</span>'}</td><td>${moveSel(l)}</td></tr>`).join('') || '<tr><td colspan="3" class="fine">No electives.</td></tr>'}
+      ${electives.map(l => `<tr class="${ix.course[l.course_id].is_active ? '' : 'muted'}"><td>${nameCell(l)}</td><td>${avixaCell(ix, l.course_id)}</td><td>${moveSel(l)}</td></tr>`).join('') || '<tr><td colspan="3" class="fine">No electives.</td></tr>'}
     </tbody></table></div>
     <form class="toolbar add-row" data-add="${esc(t.id)}">
       <select name="course" aria-label="Course to add to ${esc(t.name)}"><option value="">Add a course to ${esc(t.name)}…</option>${addable.map(c => `<option value="${esc(c.id)}">${esc(ix.courseLabel(c.id))}</option>`).join('')}</select>
@@ -342,14 +375,14 @@ async function courses(body) {
   body.innerHTML = `
     <div class="toolbar"><input type="search" id="co-search" placeholder="Search courses or providers" aria-label="Search courses" value="${esc(state.courseSearch || '')}">
       <button class="btn primary" type="button" id="co-new">${icon('plus')}Add course</button></div>
-    <p class="fine">${p.courses.length} courses. Tick the AVIXA credentials that cover a course: members who upload proof of one of them get credit for that course. Members can only upload certificates for active courses.</p>
+    <p class="fine">${p.courses.length} courses. Click a course’s <b>Covered by</b> cell to choose the AVIXA credentials that cover it: members who upload proof of one of them get credit for that course. Members can only upload certificates for active courses.</p>
     <div class="table-wrap"><table class="data">
       <thead><tr><th>Course</th><th>Used in</th><th>Covered by</th><th>Uploads</th><th></th></tr></thead>
       <tbody>${list.map(c => { const link = safeUrl(c.url); return `<tr class="${c.is_active ? '' : 'muted'}">
         <td><b>${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">${esc(c.name)}</a>` : esc(c.name)}</b>${c.is_active ? '' : ' <span class="chip s-none">Hidden</span>'}
           <div class="fine">${esc(ix.provider[c.provider_id]?.name || '')}${c.hours ? ` · ${hrs(c.hours)}` : ''}${c.notes ? ` · ${esc(c.notes)}` : ''}</div></td>
         <td class="fine">${esc(usedIn(c.id).join(', ') || '—')}</td>
-        <td>${avixaChips(ix.coveredBy(c.id)) || '<span class="fine">—</span>'}</td>
+        <td>${avixaCell(ix, c.id)}</td>
         <td class="num">${p.uploads[c.id] || 0}</td>
         <td><button class="btn small" type="button" data-course="${esc(c.id)}">Edit</button></td></tr>`; }).join('') || '<tr><td colspan="5" class="fine">No courses match.</td></tr>'}</tbody></table></div>
 
@@ -363,6 +396,7 @@ async function courses(body) {
   const reload = () => courses(body);
   let t;
   body.querySelector('#co-search').addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { state.courseSearch = e.target.value; courses(body).then(() => { const s = body.querySelector('#co-search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }); }, 250); });
+  wireCoverage(body, p, ix, reload);
   body.querySelector('#co-new').addEventListener('click', () => editCourse(null, p, ix, reload));
   body.querySelector('#prov-new').addEventListener('click', () => editProvider(null, reload));
   body.querySelectorAll('[data-course]').forEach(b => b.addEventListener('click', () => editCourse(p.courses.find(c => c.id === b.dataset.course), p, ix, reload)));

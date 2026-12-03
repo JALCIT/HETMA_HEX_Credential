@@ -247,3 +247,7 @@ table.data { width: 100%; border-collapse: collapse; font-size: 15px; }
   .role-grid { grid-template-columns: 1fr; }
 }
 .small-link { font-size: 14px; font-weight: 600; padding: 2px 0; }
+.avixa-cell { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; background: none; border: 1px dashed transparent; border-radius: 8px; padding: 4px 6px; margin: -4px -6px; font: inherit; cursor: pointer; text-align: left; color: inherit; min-height: 34px; }
+.avixa-cell:hover, .avixa-cell:focus-visible { border-color: var(--line); background: var(--sunken); }
+.avixa-edit svg { width: 15px; height: 15px; color: var(--muted); opacity: .6; }
+.avixa-cell:hover .avixa-edit svg { opacity: 1; }
