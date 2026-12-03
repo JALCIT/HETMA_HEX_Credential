@@ -1,5 +1,5 @@
 // Everything that talks to Mighty: sign-in (OAuth 2.0 + PKCE, confidential client,
-// backend-for-frontend), membership tier and the HEx Credential badge.
+// backend-for-frontend), membership tier and the credential badges.
 // Mighty tokens never reach the browser: this Worker exchanges the code, reads
 // `me`, revokes the tokens straight away and starts its own session.
 import { now, uuid, randomToken, sha256, readCookie, cookie, redirect } from './util.js';
@@ -23,7 +23,6 @@ export function loadConfig(env) {
     clientId: String(env.MIGHTY_CLIENT_ID || '').trim(),
     clientSecret: String(env.MIGHTY_CLIENT_SECRET || '').trim(),
     adminKey: String(env.MIGHTY_ADMIN_API_KEY || '').trim(),
-    badgeId: String(env.MIGHTY_BADGE_ID || '').trim(),
     planGeneral: String(env.MIGHTY_PLAN_GENERAL || '1736546'),
     planHigherEd: String(env.MIGHTY_PLAN_HIGHER_ED || '1819684'),
     callbackUrl: `${appUrl}/auth/callback`,
@@ -32,7 +31,7 @@ export function loadConfig(env) {
 }
 
 const UA = 'hex-credential/2.0 (+https://hex.hetma.org)';
-const TX_TTL_MS = 15 * 60 * 1000; // old rows are cleared by the hourly job
+const TX_TTL_MS = 15 * 60 * 1000; // old rows are cleared by the scheduled job
 // One cookie per sign-in attempt, so two tabs signing in at once don't collide.
 const txCookieName = state => `hex_tx_${String(state).replace(/[^A-Za-z0-9]/g, '').slice(0, 16)}`;
 
@@ -58,59 +57,74 @@ export async function lookupTier(cfg, mightyId) {
 }
 
 /**
- * Makes Mighty's badge match the credential. Reads Mighty first, so it's safe to
- * retry and safe if someone changed the badge by hand. Never throws.
+ * Makes a member's Mighty badges match their credentials: one badge per credential
+ * (credential_types.badge_id; credentials without a badge ID are skipped). Reads
+ * Mighty first, so it's safe to retry and safe if someone changed a badge by hand.
+ * Never throws. Returns { ok, actions: [{ credential, action }] }.
  */
 export async function syncBadge(env, userId, { force = false } = {}) {
   const cfg = loadConfig(env);
   const db = env.DB;
-  const row = await db.prepare(`select c.badge_desired, c.badge_awarded, c.badge_error, c.badge_synced_at, u.mighty_member_id
-                                  from credentials c join users u on u.id = c.user_id where c.user_id = ?`).bind(userId).first();
-  if (!row) return { ok: true, skipped: 'no_credential' };
-  if (!cfg.adminKey || !cfg.network || !cfg.badgeId) return { ok: true, skipped: 'not_configured' };
-  const desired = Boolean(row.badge_desired);
-  if (!force && desired === Boolean(row.badge_awarded) && !row.badge_error && row.badge_synced_at
-      && Date.now() - Date.parse(row.badge_synced_at) < 60_000) return { ok: true, action: null, recent: true };
-  const mid = row.mighty_member_id;
-  const failed = async message => {
-    await db.batch([
-      db.prepare('update credentials set badge_error = ?, badge_synced_at = ? where user_id = ?').bind(message.slice(0, 500), now(), userId),
-      auditStmt(db, { action: 'badge_sync_failed', targetUser: userId, targetType: 'system', targetId: userId, details: { message: message.slice(0, 200) } }),
-    ]);
-    return { ok: false, error: 'badge_sync_failed', message };
+  const user = await db.prepare('select mighty_member_id from users where id = ?').bind(userId).first();
+  if (!user) return { ok: true, skipped: 'no_user', actions: [] };
+  const rows = (await db.prepare(`select mc.credential_type_id, mc.badge_desired, mc.badge_awarded, mc.badge_error, mc.badge_synced_at, t.badge_id, t.key
+      from member_credentials mc join credential_types t on t.id = mc.credential_type_id
+     where mc.user_id = ? and t.badge_id is not null order by t.sort_order`).bind(userId).all()).results;
+  if (!rows.length) return { ok: true, skipped: 'no_credential', actions: [] };
+  if (!cfg.adminKey || !cfg.network) return { ok: true, skipped: 'not_configured', actions: [] };
+  const settled = r => Boolean(r.badge_desired) === Boolean(r.badge_awarded) && !r.badge_error && r.badge_synced_at && Date.now() - Date.parse(r.badge_synced_at) < 60_000;
+  if (!force && rows.every(settled)) return { ok: true, actions: [], recent: true };
+  const mid = user.mighty_member_id;
+  const stmts = [], actions = [], errors = [];
+  const failRow = (r, message) => {
+    errors.push(message);
+    stmts.push(db.prepare('update member_credentials set badge_error = ?, badge_synced_at = ? where user_id = ? and credential_type_id = ?').bind(message.slice(0, 500), now(), userId, r.credential_type_id));
+    stmts.push(auditStmt(db, { action: 'badge_sync_failed', targetUser: userId, targetType: 'system', targetId: userId, details: { credential: r.key, message: message.slice(0, 200) } }));
   };
   try {
     const list = await mightyAdmin(cfg, 'GET', `/members/${mid}/badges?per_page=100`);
-    if (!list.ok) return failed(`Mighty badge list returned HTTP ${list.status}`);
-    const has = itemsOf(list.data).some(b => String(b.id) === cfg.badgeId || String(b.badge_id) === cfg.badgeId);
-    let action = null;
-    if (desired && !has) {
-      const r = await mightyAdmin(cfg, 'POST', `/members/${mid}/badges`, { badge_id: Number(cfg.badgeId) });
-      if (!r.ok) return failed(`Mighty add badge returned HTTP ${r.status}`);
-      action = 'badge_added';
-    } else if (!desired && has) {
-      const r = await mightyAdmin(cfg, 'DELETE', `/members/${mid}/badges/${cfg.badgeId}/`);
-      if (!r.ok && r.status !== 404) return failed(`Mighty remove badge returned HTTP ${r.status}`);
-      action = 'badge_removed';
+    if (!list.ok) rows.forEach(r => failRow(r, `Mighty badge list returned HTTP ${list.status}`));
+    else {
+      const have = new Set(itemsOf(list.data).flatMap(b => [String(b.id), String(b.badge_id)]));
+      for (const r of rows) {
+        const desired = Boolean(r.badge_desired);
+        const has = have.has(String(r.badge_id));
+        let action = null;
+        if (desired && !has) {
+          const res = await mightyAdmin(cfg, 'POST', `/members/${mid}/badges`, { badge_id: Number(r.badge_id) });
+          if (!res.ok) { failRow(r, `Mighty add badge returned HTTP ${res.status}`); continue; }
+          action = 'badge_added';
+        } else if (!desired && has) {
+          const res = await mightyAdmin(cfg, 'DELETE', `/members/${mid}/badges/${r.badge_id}/`);
+          if (!res.ok && res.status !== 404) { failRow(r, `Mighty remove badge returned HTTP ${res.status}`); continue; }
+          action = 'badge_removed';
+        }
+        // Record the result only if the credential didn't change while we talked to
+        // Mighty; otherwise flag it so the scheduled job checks Mighty again.
+        stmts.push(db.prepare(`update member_credentials
+                                  set badge_awarded = case when badge_desired = ?1 then ?1 else badge_awarded end,
+                                      badge_error = case when badge_desired = ?1 then null else 'Credential changed during badge sync; re-checking.' end,
+                                      badge_synced_at = ?2
+                                where user_id = ?3 and credential_type_id = ?4`).bind(desired ? 1 : 0, now(), userId, r.credential_type_id));
+        if (action) {
+          actions.push({ credential: r.key, action });
+          stmts.push(auditStmt(db, { action, targetUser: userId, targetType: 'system', targetId: userId, details: { credential: r.key, mighty_member_id: mid } }));
+        }
+      }
     }
-    // Record the result only if the credential didn't change while we talked to
-    // Mighty; otherwise flag it so the hourly job checks Mighty again.
-    const stmts = [
-      db.prepare('update credentials set badge_awarded = ?1, badge_error = null, badge_synced_at = ?2 where user_id = ?3 and badge_desired = ?1').bind(desired ? 1 : 0, now(), userId),
-      db.prepare('update credentials set badge_error = ?, badge_synced_at = ? where user_id = ? and badge_desired <> ?').bind('Credential changed during badge sync; re-checking.', now(), userId, desired ? 1 : 0),
-    ];
-    if (action) stmts.push(auditStmt(db, { action, targetUser: userId, targetType: 'system', targetId: userId, details: { mighty_member_id: mid } }));
-    await db.batch(stmts);
-    return { ok: true, action, badge_awarded: desired };
   } catch (e) {
-    return failed(`Couldn't reach Mighty: ${e.message}`);
+    const done = new Set(actions.map(a => a.credential));
+    rows.filter(r => !done.has(r.key)).forEach(r => failRow(r, `Couldn't reach Mighty: ${e.message}`));
   }
+  if (stmts.length) await db.batch(stmts);
+  return errors.length ? { ok: false, error: 'badge_sync_failed', message: errors[0], actions } : { ok: true, actions };
 }
 
-/** Syncs badges for up to `max` members whose badge doesn't match (the rest wait for the next run). */
+/** Syncs badges for up to `max` members whose badges don't match (the rest wait for the next run). */
 export async function syncPendingBadges(env, max = 8) {
-  const rows = (await env.DB.prepare(`select user_id from credentials
-     where badge_desired <> badge_awarded or badge_error is not null order by updated_at limit ?`).bind(max).all()).results;
+  const rows = (await env.DB.prepare(`select mc.user_id from member_credentials mc join credential_types t on t.id = mc.credential_type_id
+     where t.badge_id is not null and (mc.badge_desired <> mc.badge_awarded or mc.badge_error is not null)
+     group by mc.user_id order by min(mc.updated_at) limit ?`).bind(max).all()).results;
   let failedCount = 0;
   for (const r of rows) { const s = await syncBadge(env, r.user_id, { force: true }); if (!s.ok) failedCount++; }
   return { synced: rows.length, failed: failedCount };
@@ -210,10 +224,7 @@ export async function finishSignIn(req, env, ctx) {
   let isNew = false;
   if (!user) {
     const id = uuid();
-    await db.batch([
-      db.prepare('insert or ignore into users (id, mighty_member_id, full_name, created_at, updated_at) values (?, ?, ?, ?, ?)').bind(id, mightyId, name, t, t),
-      db.prepare('insert or ignore into credentials (user_id, updated_at) select id, ? from users where mighty_member_id = ?').bind(t, mightyId),
-    ]);
+    await db.prepare('insert or ignore into users (id, mighty_member_id, full_name, created_at, updated_at) values (?, ?, ?, ?, ?)').bind(id, mightyId, name, t, t).run();
     user = await db.prepare('select id from users where mighty_member_id = ?').bind(mightyId).first();
     isNew = user.id === id;
     if (isNew) await audit(db, { action: 'account_created', targetUser: id, targetType: 'system', targetId: id, details: { mighty_member_id: mightyId } });

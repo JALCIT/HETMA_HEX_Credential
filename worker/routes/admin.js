@@ -7,11 +7,12 @@ import { syncBadge, syncPendingBadges } from '../lib/mighty.js';
 import { rateLimited } from '../lib/ratelimit.js';
 
 const SUBMISSION_COLS = `s.id, s.user_id, u.full_name as member_name, u.mighty_member_id, u.membership_tier,
-  s.area_id, a.name as area_name, coalesce(pr.name, s.provider_other || ' (other)') as provider_name, s.completion_date, s.expires_on,
-  s.file_name, s.file_type, s.attested_at, s.status, s.verified_at, s.revoked_at, s.revoke_reason, s.submitted_at,
-  c.status as credential_status, u.upload_blocked`;
-const SUBMISSION_FROM = `from submissions s join users u on u.id = s.user_id join competency_areas a on a.id = s.area_id
-  left join providers pr on pr.id = s.provider_id left join credentials c on c.user_id = s.user_id`;
+  s.course_id, s.designation_id, coalesce(co.name, d.name) as item_name, coalesce(pr.name, 'AVIXA') as provider_name, d.code as designation_code,
+  s.completion_date, s.expires_on, s.file_name, s.file_type, s.attested_at, s.status, s.verified_at, s.revoked_at, s.revoke_reason, s.submitted_at,
+  (select group_concat(t.name, ', ') from member_credentials mc join credential_types t on t.id = mc.credential_type_id
+    where mc.user_id = s.user_id and mc.status = 'active') as credentials_held, u.upload_blocked`;
+const SUBMISSION_FROM = `from submissions s join users u on u.id = s.user_id left join courses co on co.id = s.course_id
+  left join providers pr on pr.id = co.provider_id left join designations d on d.id = s.designation_id`;
 const FILTERS = {
   all: '1 = 1',
   unverified: "s.status = 'active' and s.verified_at is null",
@@ -28,7 +29,7 @@ export async function listUploads(req, env, ctx, user) {
   const where = FILTERS[p.get('filter')] || FILTERS.unverified;
   const q = like(p.get('search'));
   const rows = (await env.DB.prepare(`select ${SUBMISSION_COLS}, count(*) over () as total_count ${SUBMISSION_FROM}
-      where ${where} and (lower(u.full_name) like ?1 escape '\\' or lower(a.name) like ?1 escape '\\' or lower(coalesce(pr.name, s.provider_other, '')) like ?1 escape '\\')
+      where ${where} and (lower(u.full_name) like ?1 escape '\\' or lower(coalesce(co.name, d.name || ' ' || d.code)) like ?1 escape '\\' or lower(coalesce(pr.name, 'avixa')) like ?1 escape '\\')
       order by s.submitted_at desc, s.id limit ?2 offset ?3`).bind(q, limitOf(p.get('limit')), Math.max(Number(p.get('offset')) || 0, 0)).all()).results;
   return json({ ok: true, rows: rows.map(r => bools(r, ['upload_blocked'])) });
 }
@@ -52,7 +53,7 @@ async function loadSubmission(env, id) {
 async function afterChange(env, ownerId) {
   const r = await recomputeOne(env, ownerId);
   const badge = r.changed ? await syncBadge(env, ownerId) : null;
-  return { user_id: ownerId, credential_status: r.status, credential_changed: r.changed, badge };
+  return { user_id: ownerId, credential_changed: r.changed, earned: r.earned, ended: r.ended, badge };
 }
 
 /** POST /api/admin/uploads/:id/verify */
@@ -106,21 +107,23 @@ export async function restoreUpload(req, env, ctx, user, { id }) {
 export async function listMembers(req, env, ctx, user) {
   const p = new URL(req.url).searchParams;
   const db = env.DB;
-  const [rows, req_] = await db.batch([
+  const [rows, types] = await db.batch([
     db.prepare(`select u.id as user_id, u.full_name, u.mighty_member_id, u.membership_tier, u.tier_checked_at, u.upload_blocked, u.blocked_reason,
-                       u.last_sign_in_at, sr.role as staff_role, c.status as credential_status, c.earned_at, c.slug,
-                       c.badge_desired, c.badge_awarded, c.badge_error,
-                       (select count(distinct s.area_id) from submissions s join competency_areas a on a.id = s.area_id
-                         where s.user_id = u.id and s.status = 'active' and a.is_active = 1 and a.is_required = 1
-                           and (s.expires_on is null or s.expires_on >= ?3)) as areas_done,
+                       u.last_sign_in_at, sr.role as staff_role,
+                       (select json_group_array(json_object('credential_type_id', mc.credential_type_id, 'status', mc.status, 'slug', mc.slug, 'earned_at', mc.earned_at,
+                                 'badge_desired', mc.badge_desired, 'badge_awarded', mc.badge_awarded, 'badge_error', mc.badge_error))
+                          from member_credentials mc where mc.user_id = u.id) as credentials,
                        (select count(*) from submissions s where s.user_id = u.id) as uploads_total,
                        count(*) over () as total_count
-                  from users u left join credentials c on c.user_id = u.id left join staff_roles sr on sr.user_id = u.id
+                  from users u left join staff_roles sr on sr.user_id = u.id
                  where lower(u.full_name) like ?1 escape '\\' or u.mighty_member_id like ?1 escape '\\'
-                 order by u.last_sign_in_at desc, u.created_at desc limit ?2`).bind(like(p.get('search')), limitOf(p.get('limit')), new Date().toISOString().slice(0, 10)),
-    db.prepare('select count(*) as n from competency_areas where is_active = 1 and is_required = 1'),
+                 order by u.last_sign_in_at desc, u.created_at desc limit ?2`).bind(like(p.get('search')), limitOf(p.get('limit'))),
+    db.prepare('select id, key, name, badge_id from credential_types order by sort_order, name'),
   ]);
-  return json({ ok: true, required_areas: req_.results[0].n, rows: rows.results.map(r => bools(r, ['upload_blocked', 'badge_desired', 'badge_awarded'])) });
+  return json({
+    ok: true, types: types.results,
+    rows: rows.results.map(r => ({ ...bools(r, ['upload_blocked']), credentials: JSON.parse(r.credentials || '[]').map(c => bools(c, ['badge_desired', 'badge_awarded'])) })),
+  });
 }
 
 /** POST /api/admin/members/:id/block { blocked, reason } */
@@ -165,118 +168,245 @@ export async function setRole(req, env, ctx, user, { id }) {
   return json({ ok: true });
 }
 
-// ---------------------------------------------------------------- areas & providers
-/** GET /api/admin/areas — every area and provider, including hidden ones. */
-export async function listAreas(req, env) {
+// ---------------------------------------------------------------- program setup
+// Credentials (HEx Basic / Networking / Audio), where each course sits in them (core or
+// elective), courses accepted instead of a core course, courses and which AVIXA
+// credentials cover them, and providers. Every change is audited, and anything that can
+// change who holds a credential re-checks everyone and updates Mighty badges.
+
+/** GET /api/admin/program — everything, including hidden courses. */
+export async function getProgram(req, env) {
   const db = env.DB;
-  const [areas, providers, links] = await db.batch([
-    db.prepare('select id, name, description, sort_order, is_required, is_active from competency_areas order by sort_order, name'),
-    db.prepare('select id, name, website_url, is_active from providers order by name collate nocase'),
-    db.prepare('select provider_id, area_id from provider_areas'),
+  const [types, courses, providers, links, alts, designations, coverage, used] = await db.batch([
+    db.prepare('select id, key, name, description, sort_order, electives_required, prerequisite_id, badge_id from credential_types order by sort_order, name'),
+    db.prepare('select id, provider_id, name, url, hours, notes, is_active from courses order by name collate nocase'),
+    db.prepare('select id, name, website_url from providers order by name collate nocase'),
+    db.prepare('select credential_type_id, course_id, role, label, sort_order from credential_courses order by sort_order'),
+    db.prepare('select credential_type_id, course_id, alt_course_id from core_alternatives'),
+    db.prepare('select id, code, name from designations order by sort_order'),
+    db.prepare('select designation_id, course_id from designation_courses'),
+    db.prepare('select course_id, count(*) as n from submissions where course_id is not null group by course_id'),
   ]);
-  return json({ ok: true, areas: areas.results.map(a => bools(a, ['is_required', 'is_active'])), providers: providers.results.map(p => bools(p, ['is_active'])), links: links.results });
+  return json({
+    ok: true, types: types.results, courses: courses.results.map(c => bools(c, ['is_active'])), providers: providers.results,
+    links: links.results, alternatives: alts.results, designations: designations.results, coverage: coverage.results,
+    uploads: Object.fromEntries(used.results.map(u => [u.course_id, u.n])),
+  });
 }
 
-function areaValues(body) {
-  const name = str(body.name).trim();
-  const description = str(body.description).trim() || null;
-  if (!name || name.length > 120) return { error: 'Enter a name for the area (up to 120 characters).' };
-  if (description && description.length > 1000) return { error: 'Keep the description under 1,000 characters.' };
-  const sort = Number.isFinite(Number(body.sort_order)) ? Math.round(Number(body.sort_order)) : 100;
-  return { values: { name, description, sort_order: sort, is_required: body.is_required === false ? 0 : 1, is_active: body.is_active === false ? 0 : 1 } };
-}
-
-/** After the list of areas changes, re-check everyone and update badges (the rest wait for the hourly job). */
+/** After the program changes, re-check everyone and update badges (the rest wait for the scheduled job). */
 async function recheckEveryone(env) {
   const r = await recompute(env);
-  const changed = r.earned.length + r.ended.length;
-  const sync = changed ? await syncPendingBadges(env, 4) : { synced: 0, failed: 0 }; // stays well under D1's 50 queries per request
+  const changed = r.users.length;
+  const sync = changed ? await syncPendingBadges(env, 1) : { synced: 0, failed: 0 }; // one now keeps this request under D1's 50 queries; the scheduled job does the rest
   return { changed, badges_updated: sync.synced - sync.failed, badges_waiting: Math.max(changed - sync.synced, 0) + sync.failed };
 }
 
-async function setProviderLinks(env, user, areaId, providerIds) {
-  const db = env.DB;
-  const want = new Set((Array.isArray(providerIds) ? providerIds : []).filter(isUuid));
-  const have = new Set((await db.prepare('select provider_id from provider_areas where area_id = ?').bind(areaId).all()).results.map(r => r.provider_id));
-  const stmts = [];
-  for (const p of want) if (!have.has(p)) {
-    stmts.push(db.prepare('insert or ignore into provider_areas (provider_id, area_id) select id, ? from providers where id = ?').bind(areaId, p));
-    stmts.push(auditStmt(db, { actor: user.id, action: 'insert_provider_areas', targetType: 'provider_areas', targetId: p, details: { provider_id: p, area_id: areaId } }));
+const loadType = (env, id) => (isUuid(id) ? env.DB.prepare('select * from credential_types where id = ?').bind(id).first() : null);
+const loadCourse = (env, id) => (isUuid(id) ? env.DB.prepare('select * from courses where id = ?').bind(id).first() : null);
+
+/** PUT /api/admin/credential-types/:id { name, description, electives_required, prerequisite_id, badge_id } */
+export async function updateType(req, env, ctx, user, { id }) {
+  const before = await loadType(env, id);
+  if (!before) return fail('not_found', 'That credential no longer exists.');
+  const body = await readJson(req);
+  const name = str(body.name).trim();
+  const description = str(body.description).trim() || null;
+  const electives = Number(body.electives_required);
+  const prereq = body.prerequisite_id ? str(body.prerequisite_id) : null;
+  const badge = body.badge_id === null || body.badge_id === '' || body.badge_id === undefined ? null : String(body.badge_id).trim();
+  if (!name || name.length > 80) return fail('invalid', 'Enter a name (up to 80 characters).');
+  if (description && description.length > 1000) return fail('invalid', 'Keep the description under 1,000 characters.');
+  if (!Number.isInteger(electives) || electives < 0 || electives > 50) return fail('invalid', 'Electives needed must be a whole number from 0 to 50.');
+  if (badge !== null && !/^[1-9][0-9]{0,17}$/.test(badge)) return fail('invalid', 'The Mighty badge ID is a number (find it in Mighty → Admin → Badges).');
+  if (badge !== before.badge_id && user.role !== 'super_admin') return forbidden('Only super admins can change the Mighty badge.');
+  if (prereq) {
+    const types = (await env.DB.prepare('select id, prerequisite_id from credential_types').all()).results;
+    const byId = Object.fromEntries(types.map(t => [t.id, t.prerequisite_id]));
+    if (!(prereq in byId) || prereq === id) return fail('invalid', 'Pick another credential as the prerequisite.');
+    for (let cur = prereq, n = 0; cur; cur = byId[cur], n++) if (cur === id || n > 20) return fail('invalid', 'That would make the credentials require each other.');
   }
-  for (const p of have) if (!want.has(p)) {
-    stmts.push(db.prepare('delete from provider_areas where provider_id = ? and area_id = ?').bind(p, areaId));
-    stmts.push(auditStmt(db, { actor: user.id, action: 'delete_provider_areas', targetType: 'provider_areas', targetId: p, details: { provider_id: p, area_id: areaId } }));
-  }
-  if (stmts.length) await db.batch(stmts);
+  const values = { name, description, electives_required: electives, prerequisite_id: prereq, badge_id: badge };
+  const changes = diff(before, values, Object.keys(values));
+  if (!Object.keys(changes).length) return json({ ok: true, recheck: null });
+  const stmts = [
+    env.DB.prepare('update credential_types set name = ?, description = ?, electives_required = ?, prerequisite_id = ?, badge_id = ?, updated_at = ? where id = ?')
+      .bind(name, description, electives, prereq, badge, now(), id),
+    auditStmt(env.DB, { actor: user.id, action: 'update_credential_types', targetType: 'credential_types', targetId: id, details: { name, ...changes } }),
+  ];
+  // New badge: members who hold this credential get it at the next sync.
+  if ('badge_id' in changes) stmts.push(env.DB.prepare('update member_credentials set badge_awarded = 0, badge_error = null where credential_type_id = ?').bind(id));
+  await env.DB.batch(stmts);
+  const affects = 'electives_required' in changes || 'prerequisite_id' in changes || 'badge_id' in changes;
+  return json({ ok: true, recheck: affects ? await recheckEveryone(env) : null });
 }
 
-/** POST /api/admin/areas */
-export async function createArea(req, env, ctx, user) {
+/** Statements that put a course in a credential as core/elective, or take it out (role null). */
+async function linkStatements(env, user, typeId, courseId, role, label) {
+  const db = env.DB;
+  const cur = await db.prepare('select role, label from credential_courses where credential_type_id = ? and course_id = ?').bind(typeId, courseId).first();
+  const nextLabel = role === 'core' ? (label === undefined ? cur?.label ?? null : label) : null;
+  if ((cur?.role || null) === role && (cur?.label ?? null) === nextLabel) return [];
+  const details = { credential_type_id: typeId, course_id: courseId, from: cur?.role || null, to: role, ...(nextLabel !== (cur?.label ?? null) ? { label: nextLabel } : {}) };
+  const stmts = [];
+  if (!role) stmts.push(db.prepare('delete from credential_courses where credential_type_id = ? and course_id = ?').bind(typeId, courseId));
+  else if (!cur) {
+    stmts.push(db.prepare(`insert into credential_courses (credential_type_id, course_id, role, label, sort_order)
+                           values (?1, ?2, ?3, ?4, (select coalesce(max(sort_order), 0) + 10 from credential_courses where credential_type_id = ?1))`).bind(typeId, courseId, role, nextLabel));
+  } else {
+    stmts.push(db.prepare('update credential_courses set role = ?, label = ? where credential_type_id = ? and course_id = ?').bind(role, nextLabel, typeId, courseId));
+    // Electives don't have "accepted instead" courses.
+    if (role !== 'core') stmts.push(db.prepare('delete from core_alternatives where credential_type_id = ? and course_id = ?').bind(typeId, courseId));
+  }
+  stmts.push(auditStmt(db, { actor: user.id, action: 'set_course_role', targetType: 'credential_courses', targetId: courseId, details }));
+  return stmts;
+}
+const roleOf = v => (v === 'core' || v === 'elective' ? v : null);
+const labelOf = v => (v === undefined ? undefined : str(v).trim().slice(0, 120) || null);
+
+/** PUT /api/admin/credential-types/:id/courses/:courseId { role: 'core' | 'elective' | null, label } */
+export async function setCourseRole(req, env, ctx, user, { id, courseId }) {
+  if (!(await loadType(env, id))) return fail('not_found', 'That credential no longer exists.');
+  if (!(await loadCourse(env, courseId))) return fail('not_found', 'That course no longer exists.');
   const body = await readJson(req);
-  const { values, error } = areaValues(body);
+  const stmts = await linkStatements(env, user, id, courseId, roleOf(body.role), labelOf(body.label));
+  if (!stmts.length) return json({ ok: true, recheck: null });
+  await env.DB.batch(stmts);
+  return json({ ok: true, recheck: await recheckEveryone(env) });
+}
+
+/** PUT /api/admin/credential-types/:id/courses/:courseId/alternatives { course_ids } */
+export async function setAlternatives(req, env, ctx, user, { id, courseId }) {
+  const db = env.DB;
+  const link = isUuid(id) && isUuid(courseId) ? await db.prepare('select role from credential_courses where credential_type_id = ? and course_id = ?').bind(id, courseId).first() : null;
+  if (!link) return fail('not_found', 'That course isn’t in this credential any more.');
+  if (link.role !== 'core') return fail('not_core', 'Only core courses can have other courses accepted instead.');
+  const body = await readJson(req);
+  const want = new Set((Array.isArray(body.course_ids) ? body.course_ids : []).filter(c => isUuid(c) && c !== courseId));
+  if (want.size > 20) return fail('invalid', 'Pick up to 20 courses.');
+  const valid = new Set((await db.prepare('select id from courses where id in (select value from json_each(?))').bind(JSON.stringify([...want])).all()).results.map(r => r.id));
+  const have = new Set((await db.prepare('select alt_course_id from core_alternatives where credential_type_id = ? and course_id = ?').bind(id, courseId).all()).results.map(r => r.alt_course_id));
+  const add = [...valid].filter(c => !have.has(c)), remove = [...have].filter(c => !want.has(c));
+  if (!add.length && !remove.length) return json({ ok: true, recheck: null });
+  await db.batch([
+    db.prepare(`insert or ignore into core_alternatives (credential_type_id, course_id, alt_course_id) select ?1, ?2, value from json_each(?3)`).bind(id, courseId, JSON.stringify(add)),
+    db.prepare(`delete from core_alternatives where credential_type_id = ?1 and course_id = ?2 and alt_course_id in (select value from json_each(?3))`).bind(id, courseId, JSON.stringify(remove)),
+    auditStmt(db, { actor: user.id, action: 'set_alternatives', targetType: 'core_alternatives', targetId: courseId, details: { credential_type_id: id, course_id: courseId, added: add, removed: remove } }),
+  ]);
+  return json({ ok: true, recheck: await recheckEveryone(env) });
+}
+
+async function courseValues(env, body) {
+  const name = str(body.name).trim();
+  const providerId = str(body.provider_id);
+  const url = str(body.url).trim() || null;
+  const notes = str(body.notes).trim() || null;
+  const hours = body.hours === null || body.hours === '' || body.hours === undefined ? null : Number(body.hours);
+  if (!name || name.length > 200) return { error: 'Enter the course name (up to 200 characters).' };
+  if (!isUuid(providerId) || !(await env.DB.prepare('select 1 from providers where id = ?').bind(providerId).first())) return { error: 'Pick the provider.' };
+  if (url && (url.length > 500 || !/^https:\/\/[^\s<>"']+$/.test(url))) return { error: 'Enter a link starting with https:// (or leave it blank).' };
+  if (hours !== null && (!Number.isFinite(hours) || hours < 0 || hours > 1000)) return { error: 'Hours must be a number from 0 to 1,000 (or blank).' };
+  if (notes && notes.length > 1000) return { error: 'Keep the notes under 1,000 characters.' };
+  return { values: { name, provider_id: providerId, url, hours, notes, is_active: body.is_active === false ? 0 : 1 } };
+}
+const dupCourse = e => /UNIQUE/i.test(String(e?.message)) ? fail('duplicate', 'This provider already has a course with that name.') : null;
+
+/** Roles in each credential and AVIXA coverage, from the course form. Returns statements and whether rules changed. */
+async function courseExtras(env, user, courseId, body) {
+  const db = env.DB;
+  const stmts = [];
+  if (body.roles && typeof body.roles === 'object') {
+    const types = (await db.prepare('select id from credential_types').all()).results.map(t => t.id);
+    for (const t of types) if (t in body.roles) stmts.push(...await linkStatements(env, user, t, courseId, roleOf(body.roles[t]), undefined));
+  }
+  if (Array.isArray(body.covered_by)) {
+    const valid = (await db.prepare('select id from designations').all()).results.map(d => d.id);
+    const want = new Set(body.covered_by.filter(d => valid.includes(d)));
+    const have = new Set((await db.prepare('select designation_id from designation_courses where course_id = ?').bind(courseId).all()).results.map(r => r.designation_id));
+    for (const d of want) if (!have.has(d)) {
+      stmts.push(db.prepare('insert or ignore into designation_courses (designation_id, course_id) values (?, ?)').bind(d, courseId));
+      stmts.push(auditStmt(db, { actor: user.id, action: 'add_coverage', targetType: 'designation_courses', targetId: courseId, details: { designation_id: d, course_id: courseId } }));
+    }
+    for (const d of have) if (!want.has(d)) {
+      stmts.push(db.prepare('delete from designation_courses where designation_id = ? and course_id = ?').bind(d, courseId));
+      stmts.push(auditStmt(db, { actor: user.id, action: 'remove_coverage', targetType: 'designation_courses', targetId: courseId, details: { designation_id: d, course_id: courseId } }));
+    }
+  }
+  return stmts;
+}
+
+/** POST /api/admin/courses { name, provider_id, url, hours, notes, roles: { typeId: role }, covered_by: [designation ids] } */
+export async function createCourse(req, env, ctx, user) {
+  const body = await readJson(req);
+  const { values, error } = await courseValues(env, body);
   if (error) return fail('invalid', error);
   const id = uuid(), t = now();
-  await env.DB.batch([
-    env.DB.prepare('insert into competency_areas (id, name, description, sort_order, is_required, is_active, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(id, values.name, values.description, values.sort_order, values.is_required, values.is_active, t, t),
-    auditStmt(env.DB, { actor: user.id, action: 'insert_competency_areas', targetType: 'competency_areas', targetId: id, details: values }),
-  ]);
-  await setProviderLinks(env, user, id, body.provider_ids);
-  return json({ ok: true, id, recheck: values.is_active && values.is_required ? await recheckEveryone(env) : null });
+  try {
+    await env.DB.batch([
+      env.DB.prepare('insert into courses (id, provider_id, name, url, hours, notes, is_active, created_at, updated_at) values (?, ?, ?, ?, ?, ?, 1, ?, ?)')
+        .bind(id, values.provider_id, values.name, values.url, values.hours, values.notes, t, t),
+      auditStmt(env.DB, { actor: user.id, action: 'insert_courses', targetType: 'courses', targetId: id, details: values }),
+    ]);
+  } catch (e) { const d = dupCourse(e); if (d) return d; throw e; }
+  const extra = await courseExtras(env, user, id, body);
+  if (extra.length) await env.DB.batch(extra);
+  return json({ ok: true, id, recheck: extra.length ? await recheckEveryone(env) : null });
 }
 
-/** PUT /api/admin/areas/:id */
-export async function updateArea(req, env, ctx, user, { id }) {
+/** PUT /api/admin/courses/:id — same body as create, plus is_active. */
+export async function updateCourse(req, env, ctx, user, { id }) {
+  const before = await loadCourse(env, id);
+  if (!before) return fail('not_found', 'That course no longer exists.');
   const body = await readJson(req);
-  const before = isUuid(id) ? await env.DB.prepare('select * from competency_areas where id = ?').bind(id).first() : null;
-  if (!before) return fail('not_found', 'That area no longer exists.');
-  const { values, error } = areaValues(body);
+  const { values, error } = await courseValues(env, body);
   if (error) return fail('invalid', error);
   const changes = diff(before, values, Object.keys(values));
+  const stmts = [];
   if (Object.keys(changes).length) {
-    await env.DB.batch([
-      env.DB.prepare('update competency_areas set name = ?, description = ?, sort_order = ?, is_required = ?, is_active = ?, updated_at = ? where id = ?')
-        .bind(values.name, values.description, values.sort_order, values.is_required, values.is_active, now(), id),
-      auditStmt(env.DB, { actor: user.id, action: 'update_competency_areas', targetType: 'competency_areas', targetId: id, details: changes }),
-    ]);
+    stmts.push(env.DB.prepare('update courses set name = ?, provider_id = ?, url = ?, hours = ?, notes = ?, is_active = ?, updated_at = ? where id = ?')
+      .bind(values.name, values.provider_id, values.url, values.hours, values.notes, values.is_active, now(), id));
+    stmts.push(auditStmt(env.DB, { actor: user.id, action: 'update_courses', targetType: 'courses', targetId: id, details: { name: values.name, ...changes } }));
   }
-  await setProviderLinks(env, user, id, body.provider_ids);
-  const affects = 'is_required' in changes || 'is_active' in changes;
-  return json({ ok: true, id, recheck: affects ? await recheckEveryone(env) : null });
+  const extra = await courseExtras(env, user, id, body);
+  if (!stmts.length && !extra.length) return json({ ok: true, id, recheck: null });
+  try { await env.DB.batch([...stmts, ...extra]); } catch (e) { const d = dupCourse(e); if (d) return d; throw e; }
+  return json({ ok: true, id, recheck: extra.length || 'is_active' in changes ? await recheckEveryone(env) : null });
 }
 
-/** DELETE /api/admin/areas/:id — super admins. Areas with uploads are hidden instead. */
-export async function deleteArea(req, env, ctx, user, { id }) {
-  if (user.role !== 'super_admin') return forbidden('Only super admins can delete areas.');
-  const a = isUuid(id) ? await env.DB.prepare('select * from competency_areas where id = ?').bind(id).first() : null;
-  if (!a) return fail('not_found', 'That area no longer exists.');
-  const used = (await env.DB.prepare('select count(*) as n from submissions where area_id = ?').bind(id).first()).n;
+/** DELETE /api/admin/courses/:id — super admins. Courses with uploads are hidden instead. */
+export async function deleteCourse(req, env, ctx, user, { id }) {
+  if (user.role !== 'super_admin') return forbidden('Only super admins can delete courses.');
+  const c = await loadCourse(env, id);
+  if (!c) return fail('not_found', 'That course no longer exists.');
+  const used = (await env.DB.prepare('select count(*) as n from submissions where course_id = ?').bind(id).first()).n;
   if (used > 0) {
-    await env.DB.batch([
-      env.DB.prepare('update competency_areas set is_active = 0, updated_at = ? where id = ?').bind(now(), id),
-      auditStmt(env.DB, { actor: user.id, action: 'update_competency_areas', targetType: 'competency_areas', targetId: id, details: { is_active: { from: a.is_active, to: 0 } } }),
-    ]);
+    if (c.is_active) {
+      await env.DB.batch([
+        env.DB.prepare('update courses set is_active = 0, updated_at = ? where id = ?').bind(now(), id),
+        auditStmt(env.DB, { actor: user.id, action: 'update_courses', targetType: 'courses', targetId: id, details: { name: c.name, is_active: { from: 1, to: 0 } } }),
+      ]);
+    }
     return json({ ok: true, result: 'hidden', uploads: used, recheck: await recheckEveryone(env) });
   }
   await env.DB.batch([
-    env.DB.prepare('delete from competency_areas where id = ?').bind(id),
-    auditStmt(env.DB, { actor: user.id, action: 'delete_competency_areas', targetType: 'competency_areas', targetId: id, details: { name: a.name } }),
+    env.DB.prepare('delete from courses where id = ?').bind(id),
+    auditStmt(env.DB, { actor: user.id, action: 'delete_courses', targetType: 'courses', targetId: id, details: { name: c.name } }),
   ]);
   return json({ ok: true, result: 'deleted', recheck: await recheckEveryone(env) });
 }
 
-function providerValues(body, existing) {
+function providerValues(body) {
   const name = str(body.name).trim();
   const url = str(body.website_url).trim() || null;
   if (!name || name.length > 120) return { error: 'Enter the provider’s name.' };
   if (url && (url.length > 500 || !/^https:\/\/[^\s<>"']+$/.test(url))) return { error: 'Enter a website starting with https:// (or leave it blank).' };
-  return { values: { name, website_url: url, is_active: existing && body.is_active === false ? 0 : 1 } };
+  return { values: { name, website_url: url } };
 }
 const dupName = e => /UNIQUE/i.test(String(e?.message)) ? fail('duplicate', 'There’s already a provider with that name.') : null;
 
 /** POST /api/admin/providers */
 export async function createProvider(req, env, ctx, user) {
-  const { values, error } = providerValues(await readJson(req), null);
+  const { values, error } = providerValues(await readJson(req));
   if (error) return fail('invalid', error);
   const id = uuid();
   try {
@@ -292,32 +422,26 @@ export async function createProvider(req, env, ctx, user) {
 export async function updateProvider(req, env, ctx, user, { id }) {
   const before = isUuid(id) ? await env.DB.prepare('select * from providers where id = ?').bind(id).first() : null;
   if (!before) return fail('not_found', 'That provider no longer exists.');
-  const { values, error } = providerValues(await readJson(req), before);
+  const { values, error } = providerValues(await readJson(req));
   if (error) return fail('invalid', error);
   const changes = diff(before, values, Object.keys(values));
   if (!Object.keys(changes).length) return json({ ok: true, id });
   try {
     await env.DB.batch([
-      env.DB.prepare('update providers set name = ?, website_url = ?, is_active = ? where id = ?').bind(values.name, values.website_url, values.is_active, id),
+      env.DB.prepare('update providers set name = ?, website_url = ? where id = ?').bind(values.name, values.website_url, id),
       auditStmt(env.DB, { actor: user.id, action: 'update_providers', targetType: 'providers', targetId: id, details: changes }),
     ]);
   } catch (e) { const d = dupName(e); if (d) return d; throw e; }
   return json({ ok: true, id });
 }
 
-/** DELETE /api/admin/providers/:id — super admins. Providers with uploads are hidden instead. */
+/** DELETE /api/admin/providers/:id — super admins, and only when no course uses it. */
 export async function deleteProvider(req, env, ctx, user, { id }) {
   if (user.role !== 'super_admin') return forbidden('Only super admins can delete providers.');
   const p = isUuid(id) ? await env.DB.prepare('select * from providers where id = ?').bind(id).first() : null;
   if (!p) return fail('not_found', 'That provider no longer exists.');
-  const used = (await env.DB.prepare('select count(*) as n from submissions where provider_id = ?').bind(id).first()).n;
-  if (used > 0) {
-    await env.DB.batch([
-      env.DB.prepare('update providers set is_active = 0 where id = ?').bind(id),
-      auditStmt(env.DB, { actor: user.id, action: 'update_providers', targetType: 'providers', targetId: id, details: { is_active: { from: p.is_active, to: 0 } } }),
-    ]);
-    return json({ ok: true, result: 'hidden', uploads: used });
-  }
+  const used = (await env.DB.prepare('select count(*) as n from courses where provider_id = ?').bind(id).first()).n;
+  if (used > 0) return fail('in_use', `${p.name} still has ${used} course${used === 1 ? '' : 's'}. Delete them or move them to another provider first.`);
   await env.DB.batch([
     env.DB.prepare('delete from providers where id = ?').bind(id),
     auditStmt(env.DB, { actor: user.id, action: 'delete_providers', targetType: 'providers', targetId: id, details: { name: p.name } }),

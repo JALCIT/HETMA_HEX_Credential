@@ -207,3 +207,43 @@ table.data { width: 100%; border-collapse: collapse; font-size: 15px; }
 /* ---------- admin: areas & providers */
 .section-title { font-family: 'Barlow Condensed', sans-serif; font-size: 22px; margin: 28px 0 8px; }
 .actions #ar-delete, .actions #pv-delete { margin-right: auto; }
+
+/* ---------------------------------------------------------------- stackable credentials */
+.overview { display: grid; gap: 16px; }
+.overview-head { display: grid; gap: 8px; }
+.minis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.mini { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; text-decoration: none; background: var(--bg); }
+.mini:hover { border-color: var(--navy); }
+.mini > span { display: grid; gap: 2px; min-width: 0; }
+.mini .ring text { font-size: 22px; }
+.block-title { font-family: var(--display); font-size: 24px; font-weight: 700; }
+.sub { font-size: 17px; margin: 14px 0 6px; }
+.rows { list-style: none; margin: 8px 0 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.row-item { display: grid; grid-template-columns: 1fr auto; gap: 10px 12px; align-items: center; padding: 12px 14px; border-top: 1px solid var(--line); }
+.row-item:first-child { border-top: 0; }
+.row-main { display: grid; gap: 2px; min-width: 0; }
+.row-name { font-weight: 600; font-size: 16px; overflow-wrap: anywhere; }
+.row-name a { color: inherit; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.row-actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.cred-block { display: grid; gap: 4px; }
+.cred-block > summary { cursor: pointer; list-style: none; display: grid; gap: 4px; }
+.cred-block > summary::-webkit-details-marker { display: none; }
+.cred-block > summary::after { content: "Show courses"; font-size: 14px; font-weight: 600; color: var(--accent); }
+.cred-block[open] > summary::after { content: "Hide courses"; }
+.cred-title { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.cred-block .notice { margin-top: 10px; }
+.type-card { display: grid; gap: 10px; }
+.type-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+.type-head > div { display: grid; gap: 4px; }
+.add-row select { flex: 1 1 220px; width: auto; }
+.add-row select[name=role] { flex: 0 1 180px; }
+.data td select { min-height: 36px; padding: 5px 8px; width: auto; }
+.role-grid { display: grid; grid-template-columns: max-content 1fr; gap: 8px 12px; align-items: center; }
+.checks.one-col { grid-template-columns: 1fr; max-height: 340px; overflow: auto; }
+.actions #co-delete, .actions #pv-delete { margin-right: auto; }
+@media (max-width: 560px) {
+  .row-item { grid-template-columns: 1fr; }
+  .row-actions { justify-content: flex-start; }
+  .role-grid { grid-template-columns: 1fr; }
+}
+.small-link { font-size: 14px; font-weight: 600; padding: 2px 0; }

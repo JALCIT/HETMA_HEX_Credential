@@ -12,9 +12,13 @@ export function fmtDate(value) {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-/** Status of one area for one member: none | uploaded | verified | expired | revoked. */
-export function areaStatus(areaId, submissions, on = today()) {
-  const mine = submissions.filter(s => s.area_id === areaId);
+/**
+ * Status of one course (or AVIXA credential) for one member, from their uploads:
+ * none | uploaded | verified | expired | revoked, plus the upload it's based on.
+ * `key` is 'course_id' or 'designation_id'.
+ */
+export function itemStatus(id, submissions, key = 'course_id', on = today()) {
+  const mine = submissions.filter(s => s[key] === id);
   const active = mine.filter(s => s.status === 'active');
   const current = active.find(s => !isExpired(s, on));
   if (current) {
@@ -26,11 +30,11 @@ export function areaStatus(areaId, submissions, on = today()) {
   return { status: 'none', submission: null };
 }
 
-export function progress(areas, submissions, on = today()) {
-  const required = areas.filter(a => a.is_required);
-  const counts = { none: 0, uploaded: 0, verified: 0, expired: 0, revoked: 0 };
-  for (const a of required) counts[areaStatus(a.id, submissions, on).status]++;
-  return { total: required.length, done: counts.uploaded + counts.verified, ...counts };
+/** Share of a credential done, counting core courses and electives up to the number needed. */
+export function progressOf(p) {
+  const total = p.coreTotal + p.electivesRequired;
+  const done = p.coreMet + Math.min(p.electivesCounted, p.electivesRequired);
+  return { done, total };
 }
 
 /** Human-friendly credential ID shown on the public page, e.g. HETMA-2026-3F9A-0C21. */

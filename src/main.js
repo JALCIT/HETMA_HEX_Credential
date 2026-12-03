@@ -2,7 +2,7 @@
 //   #/            -> your progress (or sign-in when signed out)
 //   #/signin      -> Sign in with Mighty / Join HETMA (and sign-in errors)
 //   #/me          -> member dashboard
-//   #/admin/:tab  -> HETMA staff (uploads, members, areas, team, audit)
+//   #/admin/:tab  -> HETMA staff (uploads, members, credentials, courses, team, audit)
 //   #/c/:slug     -> public credential page (no sign-in)
 // Sign-in itself happens at /auth/start and /auth/callback on the Worker, which
 // sets a session cookie and sends the browser back to #/me.
@@ -28,7 +28,7 @@ function renderSignIn(params) {
     <section class="hero">
       <p class="eyebrow">HEx Credential</p>
       <h1>Show the training behind your work.</h1>
-      <p class="lede">Upload certificates from approved training providers across the HETMA competency areas. When every area is covered, you earn the HEx Credential, a badge on your community profile and a page you can add to LinkedIn.</p>
+      <p class="lede">Earn HEx Basic, then add HEx Networking and HEx Audio. Upload certificates from approved training courses (or show your AVIXA CTS, CTS-D, CTS-I or ANP), and each credential you complete becomes a badge on your community profile and a page you can add to LinkedIn.</p>
       ${err ? `<div class="notice error" role="alert">${icon('info')}<span>${esc(SIGNIN_ERRORS[err] || 'Sign-in didn’t finish. Try again.')}</span></div>` : ''}
       <div class="signin-actions">
         <button type="button" class="btn primary big" id="signin-mighty" data-mode="signin">Sign in with your HETMA community account</button>
@@ -37,9 +37,9 @@ function renderSignIn(params) {
       <p class="fine">You sign in on community.hetma.org, HETMA’s community on Mighty. This site only learns your member ID and name, and never sees your password.${local ? ' <b>Local mode:</b> sign-in uses a mock of Mighty.' : ''}</p>
     </section>
     <section class="how">
-      <div><span class="step">1</span><h3>Train</h3><p>Complete courses from manufacturers and training providers in each competency area.</p></div>
+      <div><span class="step">1</span><h3>Train</h3><p>Complete the core courses and electives for a credential, from manufacturers and training providers.</p></div>
       <div><span class="step">2</span><h3>Upload</h3><p>Upload each certificate and confirm it’s genuine. It counts right away.</p></div>
-      <div><span class="step">3</span><h3>Share</h3><p>Earn the HEx Credential and share your public credential page.</p></div>
+      <div><span class="step">3</span><h3>Share</h3><p>Earn each credential and share its public page. HEx Basic comes first.</p></div>
     </section>`);
   document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => {
     b.disabled = true;

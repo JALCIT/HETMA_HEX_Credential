@@ -25,14 +25,13 @@
     }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "hex-credential-certificates" }],
-  "triggers": { "crons": ["7 * * * *"] },
+  "triggers": { "crons": ["7,22,37,52 * * * *"] },
   "observability": { "enabled": true },
   "vars": {
     "APP_URL": "https://hex-credential.hetma.workers.dev",
     "MIGHTY_ISSUER": "https://community.hetma.org",
     "MIGHTY_NETWORK": "6821587",
     "MIGHTY_CLIENT_ID": "_KnqBPqFFhIgohk8Tjboodj6CB29shemC_F6fciCkN4",
-    "MIGHTY_BADGE_ID": "25410134",
     "MIGHTY_PLAN_GENERAL": "1736546",
     "MIGHTY_PLAN_HIGHER_ED": "1819684",
     "BOOTSTRAP_MIGHTY_ID": "10023397"

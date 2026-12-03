@@ -30,7 +30,7 @@ Cloudflare → Workers & Pages → `hex-credential` → Settings → **Variables
 | `MIGHTY_CLIENT_SECRET` | Mighty → Integrations → OAuth Applications → "HETMA Credential (test)" (**secret**) |
 | `MIGHTY_ADMIN_API_KEY` | Mighty → Integrations → Admin API (**secret**) |
 
-Everything else (`APP_URL`, network, client ID, badge ID, plans, `BOOTSTRAP_MIGHTY_ID`) is in `wrangler.jsonc` and isn't secret.
+Everything else (`APP_URL`, network, client ID, plans, `BOOTSTRAP_MIGHTY_ID`) is in `wrangler.jsonc` and isn't secret. Mighty badge IDs (one per credential) are set in the app: Admin → Credentials → Edit (super admins).
 
 ## 5. Mighty sign-in return address
 
@@ -54,8 +54,9 @@ The domain is already in the same account as the Worker. Once it's active: add `
 ## Test checklist
 
 - [ ] Sign-in works and shows your name and tier (General or Higher Ed Hub). **Admin** appears in the top bar.
-- [ ] Upload a certificate: the area shows **Uploaded**, and **View** opens the file in a new tab.
-- [ ] With a test member account, upload every area: the credential is earned, the **HEx Credential** badge appears on that member's Mighty profile, and the public page shows **Active**.
+- [ ] Upload a certificate for a HEx Basic course: it shows **Uploaded**, and **View** opens the file in a new tab.
+- [ ] Under AVIXA credentials, upload proof of a CTS with its expiry date: CTS 1 and Quick Start show **Covered by CTS**.
+- [ ] With a test member account, finish HEx Basic (all core courses + 4 electives): it's earned, the **HEx Credential** badge appears on that member's Mighty profile, and the public page shows **Active**.
 - [ ] As an admin, revoke one of that member's uploads: the badge disappears in Mighty, the public page says **no longer active**, and the member sees your reason.
 - [ ] Restore it: the badge comes back.
 - [ ] In a private window, use **New to HETMA? Join free** with a brand-new email: after joining you land back on the site signed in.

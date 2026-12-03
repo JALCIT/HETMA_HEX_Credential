@@ -1,7 +1,7 @@
 // HEx Credential Worker: serves the site (static assets) and its API on one origin.
 //   /auth/start, /auth/callback   Mighty sign-in (see lib/mighty.js)
 //   /api/...                      JSON API (member, public, admin)
-// The hourly job re-checks credentials (expired uploads), catches up Mighty badges
+// The scheduled job (every 15 minutes) re-checks credentials (expired uploads and AVIXA proof), catches up Mighty badges
 // and clears old sign-in records.
 import { json, fail, unauthorized, forbidden, notFound } from './lib/util.js';
 import { currentUser, endSession, clearSessionCookie } from './lib/session.js';
@@ -28,10 +28,13 @@ const ROUTES = [
   ['POST', '/api/admin/members/:id/block', admin.setUploadBlock, 'staff'],
   ['POST', '/api/admin/members/:id/sync-badge', admin.retryBadge, 'staff'],
   ['POST', '/api/admin/members/:id/role', admin.setRole, 'staff'],
-  ['GET', '/api/admin/areas', admin.listAreas, 'staff'],
-  ['POST', '/api/admin/areas', admin.createArea, 'staff'],
-  ['PUT', '/api/admin/areas/:id', admin.updateArea, 'staff'],
-  ['DELETE', '/api/admin/areas/:id', admin.deleteArea, 'staff'],
+  ['GET', '/api/admin/program', admin.getProgram, 'staff'],
+  ['PUT', '/api/admin/credential-types/:id', admin.updateType, 'staff'],
+  ['PUT', '/api/admin/credential-types/:id/courses/:courseId', admin.setCourseRole, 'staff'],
+  ['PUT', '/api/admin/credential-types/:id/courses/:courseId/alternatives', admin.setAlternatives, 'staff'],
+  ['POST', '/api/admin/courses', admin.createCourse, 'staff'],
+  ['PUT', '/api/admin/courses/:id', admin.updateCourse, 'staff'],
+  ['DELETE', '/api/admin/courses/:id', admin.deleteCourse, 'staff'],
   ['POST', '/api/admin/providers', admin.createProvider, 'staff'],
   ['PUT', '/api/admin/providers/:id', admin.updateProvider, 'staff'],
   ['DELETE', '/api/admin/providers/:id', admin.deleteProvider, 'staff'],
@@ -102,7 +105,7 @@ export default {
       env.DB.prepare('delete from rate_limit_hits where at < ?').bind(cutoff(864e5)),
     ]);
     const r = await recompute(env);
-    const s = await syncPendingBadges(env, 10);
-    console.log(`hourly: ${r.earned.length} earned, ${r.ended.length} ended, ${s.synced} badges synced (${s.failed} failed)`);
+    const s = await syncPendingBadges(env, 5); // ~6 queries each: stays under D1's 50 per run
+    console.log(`scheduled: ${r.earned.length} earned, ${r.ended.length} ended, ${s.synced} badges synced (${s.failed} failed)`);
   },
 };

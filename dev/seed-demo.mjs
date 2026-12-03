@@ -1,7 +1,7 @@
 // Demo members for local development (needs the local stack's test hooks):
 //   Alex Kim (1004)       super admin (BOOTSTRAP_MIGHTY_ID in .dev.vars)
-//   Jordan Rivera (1001)  Higher Ed Hub, 7 of 10 areas uploaded
-//   Priya Shah (1002)     General, every area uploaded: credential earned, badge on
+//   Jordan Rivera (1001)  Higher Ed Hub, HEx Basic in progress (holds AVIXA CTS; AV Associate and 2 electives to go)
+//   Priya Shah (1002)     General, HEx Basic earned (badge on), HEx Networking and Audio started
 //   Sam Newmember (1003)  no account yet (first sign-in creates it)
 import { randomUUID } from 'node:crypto';
 import { APP, signIn } from './signin.mjs';
@@ -9,21 +9,35 @@ import { APP, signIn } from './signin.mjs';
 const hook = (path, init) => fetch(`${APP}/__test/${path}`, { method: 'POST', ...init, headers: { 'x-test-hook': '1', ...(init?.headers || {}) } }).then(async r => { if (!r.ok) throw new Error(`${path}: ${r.status} ${await r.text()}`); return r.json(); });
 export const sql = (query, params = []) => hook('sql', { body: JSON.stringify({ sql: query, params }), headers: { 'content-type': 'application/json' } }).then(r => r.rows);
 const PDF = name => Buffer.from(`%PDF-1.4\n% ${name}\n${'0'.repeat(200)}\n%%EOF\n`);
+const day = n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
 
-async function addUpload(userId, areaId, providerId, daysAgo) {
+async function addUpload(userId, { course = null, designation = null, daysAgo = 10, expires = null }) {
   const id = randomUUID(), key = `${userId}/${randomUUID()}.pdf`;
   const when = new Date(Date.now() - daysAgo * 864e5);
   await hook(`file?key=${encodeURIComponent(key)}`, { body: PDF(key), headers: { 'content-type': 'application/pdf' } });
-  await sql(`insert into submissions (id, user_id, area_id, provider_id, provider_other, completion_date, file_key, file_name, file_type, file_size, attested_at, submitted_at)
+  await sql(`insert into submissions (id, user_id, course_id, designation_id, completion_date, expires_on, file_key, file_name, file_type, file_size, attested_at, submitted_at)
              values (?, ?, ?, ?, ?, ?, ?, 'certificate.pdf', 'application/pdf', 220, ?, ?)`,
-    [id, userId, areaId, providerId, providerId ? null : 'Vendor Academy', when.toISOString().slice(0, 10), key, when.toISOString(), when.toISOString()]);
+    [id, userId, course, designation, when.toISOString().slice(0, 10), expires, key, when.toISOString(), when.toISOString()]);
 }
 
 for (const id of [1004, 1001, 1002]) await signIn(id);
 const users = Object.fromEntries((await sql('select mighty_member_id, id from users')).map(u => [u.mighty_member_id, u.id]));
-const areas = await sql('select a.id, a.code, (select provider_id from provider_areas p where p.area_id = a.id limit 1) as provider from competency_areas a order by sort_order');
-// Jordan still needs Digital signage, AV design & standards, and Accessibility.
-for (const [i, a] of areas.filter(x => !['SIG', 'DES', 'ADA'].includes(x.code)).entries()) await addUpload(users['1001'], a.id, a.provider, 30 - i);
-for (const [i, a] of areas.entries()) await addUpload(users['1002'], a.id, i % 3 ? a.provider : null, 60 - i);
+const courses = Object.fromEntries((await sql('select c.id, c.name from courses c')).map(c => [c.name, c.id]));
+const desig = Object.fromEntries((await sql('select id, code from designations')).map(d => [d.code, d.id]));
+const c = name => { if (!courses[name]) throw new Error(`no course ${name}`); return courses[name]; };
+
+const basicCore = ['AV Associate', 'Dante Certification Level 1 (3rd Edition)', 'CTS 1: AV Technology', 'Quick Start: Onboarding the AV Industry',
+  'Audio Essentials | Core Curriculum', 'Video Essentials | Core Curriculum', 'Networking Essentials | Core Curriculum', 'AV Certification Level 1'];
+
+// Jordan: holds AVIXA CTS (covers CTS 1 and Quick Start), still needs AV Associate and two electives.
+await addUpload(users['1001'], { designation: desig.CTS, daysAgo: 200, expires: day(600) });
+for (const [i, n] of basicCore.slice(1).filter(n => !n.startsWith('CTS 1') && !n.startsWith('Quick Start')).entries()) await addUpload(users['1001'], { course: c(n), daysAgo: 40 - i });
+for (const n of ['HDBaseT Master Program', 'Q-SYS Level One']) await addUpload(users['1001'], { course: c(n), daysAgo: 12 });
+
+// Priya: HEx Basic earned; started Networking and Audio (Dante Level 2 counts toward both).
+for (const [i, n] of basicCore.entries()) await addUpload(users['1002'], { course: c(n), daysAgo: 90 - i });
+for (const n of ['Q-SYS Level One', 'Math Basics', 'Microsoft Teams Rooms Fundamentals', 'OSHA 10 – Construction']) await addUpload(users['1002'], { course: c(n), daysAgo: 60 });
+for (const n of ['Dante Certification Level 2 (3rd Edition)', 'Networking Technology Online', 'AV Certification Level 2']) await addUpload(users['1002'], { course: c(n), daysAgo: 20 });
+
 await hook('cron'); // credentials + Mighty badges catch up, as the hourly job would
-console.log('Demo members ready: Alex Kim (super admin), Jordan Rivera (7/10), Priya Shah (credential earned).');
+console.log('Demo members ready: Alex Kim (super admin), Jordan Rivera (HEx Basic in progress, holds CTS), Priya Shah (HEx Basic earned).');

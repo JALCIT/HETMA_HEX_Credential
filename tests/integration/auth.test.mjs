@@ -124,7 +124,7 @@ describe('API protection', () => {
   it('members cannot use admin routes', async () => {
     const m = await member();
     for (const [method, path] of [['GET', '/api/admin/uploads'], ['GET', '/api/admin/members'], ['GET', '/api/admin/audit'],
-      ['POST', `/api/admin/uploads/${crypto.randomUUID()}/verify`], ['POST', '/api/admin/areas'], ['DELETE', `/api/admin/areas/${crypto.randomUUID()}`]]) {
+      ['POST', `/api/admin/uploads/${crypto.randomUUID()}/verify`], ['POST', '/api/admin/courses'], ['DELETE', `/api/admin/courses/${crypto.randomUUID()}`]]) {
       expect((await m.req(method, path, method === 'GET' ? undefined : {})).status).toBe(403);
     }
   });

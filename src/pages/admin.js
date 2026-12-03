@@ -2,16 +2,15 @@
 // (worker/routes/admin.js); hiding a button is never the only protection.
 import { admin, fileUrl } from '../api.js';
 import { shell, go } from '../shell.js';
-import { esc, icon, toast, openModal, closeModal, busy } from '../lib/dom.js';
+import { esc, icon, toast, openModal, closeModal, busy, safeUrl } from '../lib/dom.js';
 import { openFile } from '../lib/open.js';
 import { fmtDate } from '../lib/credential.js';
 
 const TABS = [
-  ['uploads', 'Uploads'], ['members', 'Members'], ['areas', 'Areas & providers'], ['team', 'Team'], ['audit', 'Audit log'],
+  ['uploads', 'Uploads'], ['members', 'Members'], ['credentials', 'Credentials'], ['courses', 'Courses & providers'], ['team', 'Team'], ['audit', 'Audit log'],
 ];
 const TIER = { higher_ed: 'Higher Ed Hub', general: 'General', none: '—' };
-const CRED = { active: 'Active', inactive: 'No longer active', none: 'In progress' };
-const state = { filter: 'unverified', search: '', memberSearch: '' };
+const state = { filter: 'unverified', search: '', memberSearch: '', courseSearch: '' };
 let me = null;
 
 export async function renderAdmin(session, tab) {
@@ -25,7 +24,7 @@ export async function renderAdmin(session, tab) {
     <section id="tab" class="tab-body"><p class="loading">Loading…</p></section>`, { user, role: me.role, wide: true });
   const body = main.querySelector('#tab');
   try {
-    await ({ uploads, members, areas, team, audit })[tab](body);
+    await ({ uploads, members, credentials, courses, team, audit })[tab](body);
   } catch (e) { body.innerHTML = `<div class="notice error">${esc(e.message)}</div>`; }
 }
 
@@ -41,15 +40,15 @@ async function uploads(body) {
       <div class="seg" role="group" aria-label="Filter uploads">
         ${[['unverified', 'Not checked'], ['verified', 'Verified'], ['revoked', 'Revoked'], ['all', 'All']].map(([k, l]) => `<button type="button" data-filter="${k}" aria-pressed="${state.filter === k}">${l}</button>`).join('')}
       </div>
-      <input type="search" id="up-search" placeholder="Search member, area or provider" aria-label="Search uploads" value="${esc(state.search)}">
+      <input type="search" id="up-search" placeholder="Search member, course or provider" aria-label="Search uploads" value="${esc(state.search)}">
       <button class="btn primary" type="button" id="spot">${icon('target')}Random spot-check</button>
     </div>
     <p class="fine">${total} upload${total === 1 ? '' : 's'}${total > rows.length ? `, showing the newest ${rows.length}` : ''}.</p>
     ${rows.length ? `<div class="table-wrap"><table class="data">
-      <thead><tr><th>Member</th><th>Area</th><th>Provider</th><th>Uploaded</th><th>Status</th><th></th></tr></thead>
+      <thead><tr><th>Member</th><th>Certificate for</th><th>Provider</th><th>Uploaded</th><th>Status</th><th></th></tr></thead>
       <tbody>${rows.map(r => `<tr>
         <td><b>${esc(r.member_name || 'Unnamed member')}</b><div class="fine">${esc(TIER[r.membership_tier])}${r.upload_blocked ? ' · uploads paused' : ''}</div></td>
-        <td>${esc(r.area_name)}</td><td>${esc(r.provider_name || '')}</td>
+        <td>${r.designation_code ? `<b>AVIXA ${esc(r.designation_code)}</b>` : esc(r.item_name)}</td><td>${esc(r.provider_name || '')}</td>
         <td class="num">${fmtDate(r.submitted_at)}</td><td>${uploadStatus(r)}</td>
         <td><button class="btn small" type="button" data-open="${esc(r.id)}">Review</button></td></tr>`).join('')}</tbody></table></div>`
       : `<div class="empty">No uploads match this filter.</div>`}`;
@@ -68,15 +67,16 @@ function reviewUpload(r, after) {
   const own = r.user_id === me.id;
   const selfReview = own && me.role === 'super_admin';  // admins' own uploads need someone else
   const blockBtn = own ? '' : `<button class="btn link-btn" type="button" id="rv-block">${r.upload_blocked ? 'Resume uploads for this member' : 'Pause uploads for this member'}</button>`;
-  const m = openModal(r.area_name, `${r.member_name || 'Unnamed member'} · ${TIER[r.membership_tier]}`, `
+  const m = openModal(r.designation_code ? `AVIXA ${r.designation_code}` : r.item_name, `${r.member_name || 'Unnamed member'} · ${TIER[r.membership_tier]}`, `
     <dl class="dl">
+      <dt>Certificate for</dt><dd>${r.designation_code ? `AVIXA credential: ${esc(r.item_name)}` : `${esc(r.item_name)} course`}</dd>
       <dt>Provider</dt><dd>${esc(r.provider_name || '')}</dd>
       <dt>Completed</dt><dd>${fmtDate(r.completion_date)}${r.expires_on ? ` · expires ${fmtDate(r.expires_on)}` : ''}</dd>
       <dt>Uploaded</dt><dd>${fmtDate(r.submitted_at)}, with the member’s statement that it’s genuine</dd>
       <dt>File</dt><dd><span class="mono">${esc(r.file_name)}</span></dd>
       <dt>Status</dt><dd>${uploadStatus(r)}${r.verified_at ? ` on ${fmtDate(r.verified_at)}` : ''}</dd>
       ${r.revoke_reason ? `<dt>Reason</dt><dd>${esc(r.revoke_reason)}</dd>` : ''}
-      <dt>Credential</dt><dd>${esc(CRED[r.credential_status] || 'In progress')}</dd>
+      <dt>Credentials held</dt><dd>${esc(r.credentials_held || 'None yet')}</dd>
       <dt>Mighty member</dt><dd>${r.mighty_member_id ? esc(r.mighty_member_id) : '—'}</dd>
     </dl>
     <button class="btn" type="button" id="rv-file">${icon('file')}Open certificate</button>
@@ -99,12 +99,13 @@ function reviewUpload(r, after) {
     closeModal();
     let note = msg;
     if (res.credential_changed) {
-      const s = res.badge || {};
-      note += res.credential_status === 'active'
-        ? (s.action === 'badge_added' ? ' Credential restored and the Mighty badge was added back.' : ' Credential restored.')
-        : (s.action === 'badge_removed' ? ' Their credential is no longer active and the Mighty badge was removed.' : s.ok ? ' Their credential is no longer active.' : ' Their credential is no longer active, but the Mighty badge couldn’t be removed. Retry from the Members tab.');
+      const n = k => typeName(k);
+      if (res.ended?.length) note += ` No longer active: ${res.ended.map(n).join(', ')}.`;
+      if (res.earned?.length) note += ` Restored: ${res.earned.map(n).join(', ')}.`;
+      if (res.badge && !res.badge.ok) note += ' The Mighty badge couldn’t be updated; retry from the Members tab.';
+      else if (res.badge?.actions?.length) note += ' Mighty badges updated.';
     }
-    toast(note, res.credential_changed && res.credential_status !== 'active' ? 'ok' : 'ok');
+    toast(note);
     after();
   };
   m.querySelector('#rv-verify')?.addEventListener('click', e => busy(e.currentTarget, async () => finish(await admin.verify(r.id), 'Marked verified.')));
@@ -133,35 +134,52 @@ function blockMember(userId, name, blocked, after) {
   }));
 }
 
+// Credential names by key, for messages (filled whenever the program or members load).
+const names = {};
+const typeName = k => names[k] || `HEx ${k.charAt(0).toUpperCase()}${k.slice(1)}`;
+
 // ---------------------------------------------------------------- members
 async function members(body) {
-  const { rows, required_areas: requiredCount } = await admin.members({ search: state.memberSearch });
+  const { rows, types } = await admin.members({ search: state.memberSearch });
+  types.forEach(t => { names[t.key] = t.name; });
   const total = rows[0]?.total_count || 0;
-  const badge = r => !r.mighty_member_id ? '<span class="fine">No Mighty link</span>'
-    : r.badge_error ? `<span class="chip s-revoked" title="${esc(r.badge_error)}">Sync failed</span>`
-    : r.badge_desired === r.badge_awarded ? (r.badge_awarded ? pill('verified', 'On profile') : '<span class="fine">—</span>')
-    : pill('expired', 'Pending');
+  const credCell = r => types.map(t => {
+    const c = r.credentials.find(x => x.credential_type_id === t.id);
+    if (!c || c.status === 'none') return '';
+    return c.status === 'active' ? `<a href="#/c/${esc(c.slug)}">${pill('verified', t.name)}</a>` : pill('expired', `${t.name}: ended`);
+  }).filter(Boolean).join(' ') || '<span class="fine">None yet</span>';
+  const withBadge = r => r.credentials.filter(c => types.find(t => t.id === c.credential_type_id)?.badge_id);
+  const badge = r => {
+    const list = withBadge(r);
+    if (!r.mighty_member_id) return '<span class="fine">No Mighty link</span>';
+    const err = list.find(c => c.badge_error);
+    if (err) return `<span class="chip s-revoked" title="${esc(err.badge_error)}">Sync failed</span>`;
+    if (list.some(c => c.badge_desired !== c.badge_awarded)) return pill('expired', 'Pending');
+    const on = list.filter(c => c.badge_awarded).length;
+    return on ? pill('verified', `${on} on profile`) : '<span class="fine">—</span>';
+  };
+  const needsSync = r => r.mighty_member_id && withBadge(r).some(c => c.badge_error || c.badge_desired !== c.badge_awarded);
   body.innerHTML = `
     <div class="toolbar"><input type="search" id="mb-search" placeholder="Search name or Mighty member ID" aria-label="Search members" value="${esc(state.memberSearch)}"></div>
     <p class="fine">${total} member${total === 1 ? '' : 's'} have signed in. Tier comes from Mighty and refreshes each time they sign in.</p>
     ${rows.length ? `<div class="table-wrap"><table class="data">
-      <thead><tr><th>Member</th><th>Tier</th><th>Areas</th><th>Credential</th><th>Mighty badge</th><th></th></tr></thead>
+      <thead><tr><th>Member</th><th>Tier</th><th>Uploads</th><th>Credentials</th><th>Mighty badges</th><th></th></tr></thead>
       <tbody>${rows.map(r => `<tr>
         <td><b>${esc(r.full_name || 'Unnamed member')}</b>${r.staff_role ? ` <span class="chip s-none">${r.staff_role === 'super_admin' ? 'Super admin' : 'Admin'}</span>` : ''}
           <div class="fine">${r.mighty_member_id ? `Mighty #${esc(r.mighty_member_id)}` : 'No Mighty link'}${r.last_sign_in_at ? ` · last sign-in ${fmtDate(r.last_sign_in_at)}` : ''}${r.upload_blocked ? ' · <b>uploads paused</b>' : ''}</div></td>
         <td>${esc(TIER[r.membership_tier])}</td>
-        <td class="num">${r.areas_done}/${requiredCount}</td>
-        <td>${r.credential_status === 'active' ? `<a href="#/c/${esc(r.slug)}">${pill('verified', 'Active')}</a>` : esc(CRED[r.credential_status] || 'In progress')}</td>
+        <td class="num">${r.uploads_total}</td>
+        <td><div class="chips">${credCell(r)}</div></td>
         <td>${badge(r)}</td>
         <td class="row-actions">
-          ${r.mighty_member_id && (r.badge_error || r.badge_desired !== r.badge_awarded) ? `<button class="btn small" type="button" data-sync="${esc(r.user_id)}">Retry badge</button>` : ''}
+          ${needsSync(r) ? `<button class="btn small" type="button" data-sync="${esc(r.user_id)}">Retry badges</button>` : ''}
           ${r.user_id !== me.id ? `<button class="btn small ghost" type="button" data-block="${esc(r.user_id)}">${r.upload_blocked ? 'Resume uploads' : 'Pause uploads'}</button>` : ''}
         </td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No members found.</div>'}`;
   let t;
   body.querySelector('#mb-search').addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { state.memberSearch = e.target.value; members(body).then(() => { const s = body.querySelector('#mb-search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }); }, 300); });
   body.querySelectorAll('[data-sync]').forEach(b => b.addEventListener('click', () => busy(b, async () => {
     const r = await admin.syncBadge(b.dataset.sync);
-    toast(r.ok ? (r.action === 'badge_added' ? 'Badge added in Mighty.' : r.action === 'badge_removed' ? 'Badge removed in Mighty.' : r.skipped ? 'Mighty badge sync isn’t set up yet.' : 'Badge already up to date.') : (r.message || 'Couldn’t reach Mighty.'), r.ok ? 'ok' : 'error');
+    toast(r.ok ? (r.skipped === 'not_configured' ? 'Mighty badge sync isn’t set up yet.' : r.actions?.length ? 'Mighty badges updated.' : 'Badges already up to date.') : (r.message || 'Couldn’t reach Mighty.'), r.ok ? 'ok' : 'error');
     members(body);
   }, 'Syncing…')));
   body.querySelectorAll('[data-block]').forEach(b => b.addEventListener('click', () => {
@@ -170,92 +188,245 @@ async function members(body) {
   }));
 }
 
-// ---------------------------------------------------------------- areas & providers
-async function areas(body) {
-  const { areas: list, providers, links } = await admin.areas();
-  const provNames = areaId => links.filter(l => l.area_id === areaId).map(l => providers.find(p => p.id === l.provider_id)?.name).filter(Boolean);
-  const areaCount = provId => links.filter(l => l.provider_id === provId && list.some(a => a.id === l.area_id && a.is_active)).length;
-  const required = list.filter(a => a.is_active && a.is_required).length;
-  body.innerHTML = `
-    <div class="toolbar"><button class="btn primary" type="button" id="area-new">${icon('plus')}Add area</button></div>
-    <p class="fine">Members need an upload in every <b>required, active</b> area to earn the credential (currently <b>${required}</b>). After any change here, everyone’s credential is re-checked and Mighty badges are updated. Every change is in the audit log.</p>
-    <div class="table-wrap"><table class="data">
-      <thead><tr><th>Area</th><th>Providers</th><th>Required</th><th>Active</th><th></th></tr></thead>
-      <tbody>${list.map(a => `<tr class="${a.is_active ? '' : 'muted'}">
-        <td><b>${esc(a.name)}</b><div class="fine">${esc(a.description || '')}</div></td>
-        <td class="fine">${esc(provNames(a.id).join(', ') || 'Any provider')}</td>
-        <td>${a.is_required ? 'Yes' : 'Optional'}</td><td>${a.is_active ? 'Yes' : 'Hidden'}</td>
-        <td><button class="btn small" type="button" data-edit="${esc(a.id)}">Edit</button></td></tr>`).join('') || '<tr><td colspan="5" class="fine">No areas yet.</td></tr>'}</tbody></table></div>
-
-    <h2 class="section-title">Providers</h2>
-    <div class="toolbar"><button class="btn" type="button" id="prov-new">${icon('plus')}Add provider</button></div>
-    <div class="table-wrap"><table class="data">
-      <thead><tr><th>Provider</th><th>Website</th><th>Linked areas</th><th>Active</th><th></th></tr></thead>
-      <tbody>${providers.map(p => `<tr class="${p.is_active ? '' : 'muted'}">
-        <td><b>${esc(p.name)}</b></td><td class="fine">${p.website_url ? esc(p.website_url) : '—'}</td>
-        <td>${areaCount(p.id)}</td><td>${p.is_active ? 'Yes' : 'Hidden'}</td>
-        <td><button class="btn small" type="button" data-prov="${esc(p.id)}">Edit</button></td></tr>`).join('') || '<tr><td colspan="5" class="fine">No providers yet.</td></tr>'}</tbody></table></div>`;
-  const reload = () => areas(body);
-  body.querySelector('#area-new').addEventListener('click', () => editArea(null, providers, links, reload));
-  body.querySelector('#prov-new').addEventListener('click', () => editProvider(null, reload));
-  body.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => editArea(list.find(a => a.id === b.dataset.edit), providers, links, reload)));
-  body.querySelectorAll('[data-prov]').forEach(b => b.addEventListener('click', () => editProvider(providers.find(p => p.id === b.dataset.prov), reload)));
-}
-
-// The server re-checks everyone's credential after any change to the list of areas
-// and updates Mighty badges (up to a few right away; the rest within the hour).
+// ---------------------------------------------------------------- program helpers
+// The server re-checks everyone's credentials after any change that affects them and
+// updates Mighty badges (up to a few right away; the rest within the hour).
 function recheckNote(rc) {
   if (!rc || !rc.changed) return '';
-  const who = `${rc.changed} member${rc.changed === 1 ? '’s' : 's’'} credential changed`;
+  const who = `${rc.changed} member${rc.changed === 1 ? '’s' : 's’'} credentials changed`;
   return rc.badges_waiting ? ` ${who}; ${rc.badges_waiting} Mighty badge update${rc.badges_waiting === 1 ? '' : 's'} will finish within the hour.` : ` ${who} and Mighty badges were updated.`;
 }
+function indexProgram(p) {
+  p.types.forEach(t => { names[t.key] = t.name; });
+  const course = Object.fromEntries(p.courses.map(c => [c.id, c]));
+  const provider = Object.fromEntries(p.providers.map(x => [x.id, x]));
+  const desig = Object.fromEntries(p.designations.map(d => [d.id, d]));
+  const coveredBy = id => p.coverage.filter(c => c.course_id === id).map(c => desig[c.designation_id]?.code).filter(Boolean);
+  const altsOf = (t, id) => p.alternatives.filter(a => a.credential_type_id === t && a.course_id === id).map(a => a.alt_course_id);
+  const courseLabel = id => { const c = course[id]; return c ? `${c.name} (${provider[c.provider_id]?.name || '?'})` : 'Unknown course'; };
+  return { course, provider, desig, coveredBy, altsOf, courseLabel };
+}
+const hrs = h => `${Number(h)} hr${Number(h) === 1 ? '' : 's'}`;
+const avixaChips = codes => codes.map(c => `<span class="chip s-uploaded">${esc(c)}</span>`).join(' ');
 
-function editArea(a, providers, links, after) {
-  const chosen = new Set(a ? links.filter(l => l.area_id === a.id).map(l => l.provider_id) : []);
-  const sup = me.role === 'super_admin';
-  const m = openModal(a ? `Edit ${a.name}` : 'Add competency area', '', `
-    <form id="area-form" class="form" novalidate>
-      <label for="ar-name">Name</label><input id="ar-name" name="name" maxlength="120" required value="${esc(a?.name || '')}">
-      <label for="ar-desc">Description</label><textarea id="ar-desc" name="description" maxlength="1000">${esc(a?.description || '')}</textarea>
-      <label for="ar-order">Position in the list</label><input id="ar-order" name="order" type="number" value="${esc(a?.sort_order ?? 100)}">
-      <p class="fine">Lower numbers appear first (for example 10, 20, 30).</p>
-      <label class="check"><input type="checkbox" name="required" ${!a || a.is_required ? 'checked' : ''}> Required for the credential</label>
-      <label class="check"><input type="checkbox" name="active" ${!a || a.is_active ? 'checked' : ''}> Active (shown to members)</label>
-      <fieldset><legend>Approved providers for this area</legend><div class="checks">
-        ${providers.filter(p => p.is_active || chosen.has(p.id)).map(p => `<label class="check"><input type="checkbox" name="prov" value="${esc(p.id)}" ${chosen.has(p.id) ? 'checked' : ''}> ${esc(p.name)}${p.is_active ? '' : ' (hidden)'}</label>`).join('')}
-      </div><p class="fine">Leave all unchecked to allow any listed provider. Members can always pick “Other”.</p></fieldset>
-      <p class="form-error" id="ar-error" hidden></p>
-      <div class="actions">
-        ${a && sup ? '<button type="button" class="btn danger" id="ar-delete">Delete area</button>' : ''}
-        <button type="button" class="btn ghost" data-cancel>Cancel</button><button type="submit" class="btn primary">Save</button></div>
-    </form>`, { wide: true });
-  const form = m.querySelector('#area-form');
-  const showErr = msg => { const el = form.querySelector('#ar-error'); el.textContent = msg; el.hidden = !msg; };
+// ---------------------------------------------------------------- credentials
+async function credentials(body) {
+  const p = await admin.program();
+  const ix = indexProgram(p);
+  const isSuper = me.role === 'super_admin';
+  body.innerHTML = `
+    <p class="fine">Each credential needs every <b>core</b> course plus the set number of <b>electives</b>. Use <b>Move</b> to switch a course between core and elective or take it out. A core course can list other courses <b>accepted instead</b>. AVIXA coverage is set per course on the Courses tab. After any change, everyone’s credentials are re-checked and Mighty badges are updated. Every change is in the audit log.</p>
+    ${p.types.map(t => typeCard(t, p, ix, isSuper)).join('')}`;
+  const reload = () => credentials(body);
+  body.querySelectorAll('[data-edit-type]').forEach(b => b.addEventListener('click', () => editType(p.types.find(t => t.id === b.dataset.editType), p.types, reload)));
+  body.querySelectorAll('select[data-move]').forEach(sel => sel.addEventListener('change', async () => {
+    const [typeId, courseId] = sel.dataset.move.split('|');
+    const role = sel.value || null;
+    body.querySelectorAll('select[data-move]').forEach(x => { x.disabled = true; });
+    const r = await admin.setCourseRole(typeId, courseId, role).catch(e => ({ ok: false, message: e.message }));
+    if (!r.ok) toast(r.message, 'error');
+    else toast((role ? `Moved to ${role}.` : 'Removed from this credential.') + recheckNote(r.recheck));
+    reload();
+  }));
+  body.querySelectorAll('[data-alts]').forEach(b => b.addEventListener('click', () => {
+    const [typeId, courseId] = b.dataset.alts.split('|');
+    editAlternatives(p, ix, p.types.find(t => t.id === typeId), courseId, reload);
+  }));
+  body.querySelectorAll('form[data-add]').forEach(f => f.addEventListener('submit', e => {
+    e.preventDefault();
+    const btn = f.querySelector('button');
+    busy(btn, async () => {
+      if (!f.course.value) return toast('Pick a course to add.', 'error');
+      const r = await admin.setCourseRole(f.dataset.add, f.course.value, f.role.value).catch(err => ({ ok: false, message: err.message }));
+      if (!r.ok) return toast(r.message, 'error');
+      toast(`Added as ${f.role.value}.${recheckNote(r.recheck)}`); reload();
+    }, 'Adding…');
+  }));
+}
+
+function typeCard(t, p, ix, isSuper) {
+  const links = p.links.filter(l => l.credential_type_id === t.id && ix.course[l.course_id]);
+  const core = links.filter(l => l.role === 'core'), electives = links.filter(l => l.role === 'elective');
+  const activeElectives = electives.filter(l => ix.course[l.course_id].is_active).length;
+  const prereq = p.types.find(x => x.id === t.prerequisite_id);
+  const inThis = new Set(links.map(l => l.course_id));
+  const addable = p.courses.filter(c => c.is_active && !inThis.has(c.id));
+  const moveSel = l => `<select data-move="${esc(t.id)}|${esc(l.course_id)}" aria-label="Move ${esc(ix.course[l.course_id].name)}">
+      <option value="core" ${l.role === 'core' ? 'selected' : ''}>Core</option><option value="elective" ${l.role === 'elective' ? 'selected' : ''}>Elective</option><option value="">Remove</option></select>`;
+  const nameCell = l => { const c = ix.course[l.course_id]; return `<b>${esc(c.name)}</b>${c.is_active ? '' : ' <span class="chip s-none">Hidden</span>'}<div class="fine">${esc(ix.provider[c.provider_id]?.name || '')}${c.hours ? ` · ${hrs(c.hours)}` : ''}</div>`; };
+  return `<section class="card type-card">
+    <div class="type-head"><div><h2 class="block-title">${esc(t.name)}</h2><p class="fine">${esc(t.description || '')}</p>
+      <p class="fine"><b>${core.length}</b> core · <b>${t.electives_required}</b> of ${activeElectives} electives needed${prereq ? ` · requires <b>${esc(prereq.name)}</b>` : ''} · Mighty badge ${t.badge_id ? `<span class="mono">${esc(t.badge_id)}</span>` : '<b>not set</b>'}</p></div>
+      <button class="btn small" type="button" data-edit-type="${esc(t.id)}">${icon('edit')}Edit</button></div>
+    ${activeElectives < t.electives_required ? `<div class="notice warn">${icon('info')}<span>Only ${activeElectives} electives are available but ${t.electives_required} are needed, so no one can earn ${esc(t.name)}. Add electives or lower the number needed.</span></div>` : ''}
+    ${!t.badge_id ? `<div class="notice">${icon('info')}<span>No Mighty badge yet. Create a badge in Mighty, then ${isSuper ? 'add its ID with Edit' : 'ask a super admin to add its ID'}.</span></div>` : ''}
+    <h3 class="sub">Core courses</h3>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Course</th><th>Also accepted instead</th><th>AVIXA</th><th>Move</th></tr></thead><tbody>
+      ${core.map(l => `<tr class="${ix.course[l.course_id].is_active ? '' : 'muted'}"><td>${l.label ? `<span class="eyebrow">${esc(l.label)}</span>` : ''}${nameCell(l)}</td>
+        <td class="fine">${esc(ix.altsOf(t.id, l.course_id).map(ix.courseLabel).join(', ') || '—')}<div><button class="link-btn small-link" type="button" data-alts="${esc(t.id)}|${esc(l.course_id)}">Edit</button></div></td>
+        <td>${avixaChips(ix.coveredBy(l.course_id)) || '<span class="fine">—</span>'}</td><td>${moveSel(l)}</td></tr>`).join('') || '<tr><td colspan="4" class="fine">No core courses.</td></tr>'}
+    </tbody></table></div>
+    <h3 class="sub">Electives</h3>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Course</th><th>AVIXA</th><th>Move</th></tr></thead><tbody>
+      ${electives.map(l => `<tr class="${ix.course[l.course_id].is_active ? '' : 'muted'}"><td>${nameCell(l)}</td><td>${avixaChips(ix.coveredBy(l.course_id)) || '<span class="fine">—</span>'}</td><td>${moveSel(l)}</td></tr>`).join('') || '<tr><td colspan="3" class="fine">No electives.</td></tr>'}
+    </tbody></table></div>
+    <form class="toolbar add-row" data-add="${esc(t.id)}">
+      <select name="course" aria-label="Course to add to ${esc(t.name)}"><option value="">Add a course to ${esc(t.name)}…</option>${addable.map(c => `<option value="${esc(c.id)}">${esc(ix.courseLabel(c.id))}</option>`).join('')}</select>
+      <select name="role" aria-label="As"><option value="elective">as an elective</option><option value="core">as a core course</option></select>
+      <button class="btn" type="submit">${icon('plus')}Add</button>
+    </form>
+  </section>`;
+}
+
+function editType(t, types, after) {
+  const isSuper = me.role === 'super_admin';
+  const m = openModal(`Edit ${t.name}`, '', `
+    <form id="ty-form" class="form" novalidate>
+      <label for="ty-name">Name</label><input id="ty-name" name="name" maxlength="80" required value="${esc(t.name)}">
+      <label for="ty-desc">Description (shown to members and on credential pages)</label><textarea id="ty-desc" name="description" maxlength="1000">${esc(t.description || '')}</textarea>
+      <div class="row2">
+        <div><label for="ty-el">Electives needed</label><input id="ty-el" name="electives" type="number" min="0" max="50" value="${esc(t.electives_required)}"></div>
+        <div><label for="ty-pre">Requires first</label><select id="ty-pre" name="prereq"><option value="">Nothing</option>${types.filter(x => x.id !== t.id).map(x => `<option value="${esc(x.id)}" ${x.id === t.prerequisite_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
+      </div>
+      <label for="ty-badge">Mighty badge ID</label><input id="ty-badge" name="badge" inputmode="numeric" value="${esc(t.badge_id || '')}" ${isSuper ? '' : 'disabled'} placeholder="e.g. 25410134">
+      <p class="fine">${isSuper ? 'The number of the badge in Mighty (Admin → Badges). Members who hold this credential get the new badge within the hour; a badge already on profiles under an old ID stays there until you remove it in Mighty.' : 'Only super admins can change the badge.'}</p>
+      <p class="form-error" id="ty-error" hidden></p>
+      <div class="actions"><button type="button" class="btn ghost" data-cancel>Cancel</button><button type="submit" class="btn primary">Save</button></div>
+    </form>`);
+  const form = m.querySelector('#ty-form');
+  const showErr = msg => { const el = form.querySelector('#ty-error'); el.textContent = msg; el.hidden = !msg; };
   form.addEventListener('submit', e => {
     e.preventDefault();
     busy(form.querySelector('button[type=submit]'), async () => {
-      const values = { name: form.name.value.trim(), description: form.description.value.trim() || null, sort_order: Number(form.order.value) || 0, is_required: form.required.checked, is_active: form.active.checked };
-      values.provider_ids = [...form.querySelectorAll('input[name=prov]:checked')].map(i => i.value);
       try {
-        const r = a ? await admin.updateArea(a.id, values) : await admin.createArea(values);
+        const r = await admin.updateType(t.id, { name: form.name.value.trim(), description: form.description.value.trim() || null, electives_required: Number(form.electives.value), prerequisite_id: form.prereq.value || null, badge_id: isSuper ? form.badge.value.trim() || null : t.badge_id });
         if (!r.ok) return showErr(r.message);
         closeModal(); toast('Saved.' + recheckNote(r.recheck)); after();
       } catch (err) { showErr(err.message); }
     });
   });
-  form.querySelector('#ar-delete')?.addEventListener('click', ev => {
+}
+
+function editAlternatives(p, ix, t, courseId, after) {
+  const chosen = new Set(ix.altsOf(t.id, courseId));
+  const others = p.courses.filter(c => c.id !== courseId && (c.is_active || chosen.has(c.id)));
+  const m = openModal(`Accepted instead of ${ix.course[courseId].name}`, `${t.name}: a member can fill this core requirement with any one of these courses instead.`, `
+    <form id="alt-form" class="form" novalidate>
+      <input type="search" id="alt-filter" placeholder="Filter courses" aria-label="Filter courses">
+      <div class="checks one-col" id="alt-list">${others.map(c => `<label class="check" data-name="${esc(ix.courseLabel(c.id).toLowerCase())}"><input type="checkbox" name="alt" value="${esc(c.id)}" ${chosen.has(c.id) ? 'checked' : ''}> ${esc(ix.courseLabel(c.id))}</label>`).join('')}</div>
+      <p class="fine">A course used to fill this requirement doesn’t also count as an elective in ${esc(t.name)}.</p>
+      <p class="form-error" id="alt-error" hidden></p>
+      <div class="actions"><button type="button" class="btn ghost" data-cancel>Cancel</button><button type="submit" class="btn primary">Save</button></div>
+    </form>`, { wide: true });
+  const form = m.querySelector('#alt-form');
+  form.querySelector('#alt-filter').addEventListener('input', e => { const q = e.target.value.trim().toLowerCase(); form.querySelectorAll('#alt-list label').forEach(l => { l.hidden = q && !l.dataset.name.includes(q); }); });
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    busy(form.querySelector('button[type=submit]'), async () => {
+      const ids = [...form.querySelectorAll('input[name=alt]:checked')].map(i => i.value);
+      const r = await admin.setAlternatives(t.id, courseId, ids).catch(err => ({ ok: false, message: err.message }));
+      if (!r.ok) { const el = form.querySelector('#alt-error'); el.textContent = r.message; el.hidden = false; return; }
+      closeModal(); toast('Saved.' + recheckNote(r.recheck)); after();
+    });
+  });
+}
+
+// ---------------------------------------------------------------- courses & providers
+async function courses(body) {
+  const p = await admin.program();
+  const ix = indexProgram(p);
+  const q = (state.courseSearch || '').toLowerCase();
+  const list = p.courses.filter(c => !q || ix.courseLabel(c.id).toLowerCase().includes(q));
+  const usedIn = id => p.links.filter(l => l.course_id === id).map(l => `${p.types.find(t => t.id === l.credential_type_id)?.name.replace(/^HEx\s+/, '')} · ${l.role}`);
+  const courseCount = pid => p.courses.filter(c => c.provider_id === pid).length;
+  body.innerHTML = `
+    <div class="toolbar"><input type="search" id="co-search" placeholder="Search courses or providers" aria-label="Search courses" value="${esc(state.courseSearch || '')}">
+      <button class="btn primary" type="button" id="co-new">${icon('plus')}Add course</button></div>
+    <p class="fine">${p.courses.length} courses. Tick the AVIXA credentials that cover a course: members who upload proof of one of them get credit for that course. Members can only upload certificates for active courses.</p>
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th>Course</th><th>Used in</th><th>Covered by</th><th>Uploads</th><th></th></tr></thead>
+      <tbody>${list.map(c => { const link = safeUrl(c.url); return `<tr class="${c.is_active ? '' : 'muted'}">
+        <td><b>${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">${esc(c.name)}</a>` : esc(c.name)}</b>${c.is_active ? '' : ' <span class="chip s-none">Hidden</span>'}
+          <div class="fine">${esc(ix.provider[c.provider_id]?.name || '')}${c.hours ? ` · ${hrs(c.hours)}` : ''}${c.notes ? ` · ${esc(c.notes)}` : ''}</div></td>
+        <td class="fine">${esc(usedIn(c.id).join(', ') || '—')}</td>
+        <td>${avixaChips(ix.coveredBy(c.id)) || '<span class="fine">—</span>'}</td>
+        <td class="num">${p.uploads[c.id] || 0}</td>
+        <td><button class="btn small" type="button" data-course="${esc(c.id)}">Edit</button></td></tr>`; }).join('') || '<tr><td colspan="5" class="fine">No courses match.</td></tr>'}</tbody></table></div>
+
+    <h2 class="section-title">Providers</h2>
+    <div class="toolbar"><button class="btn" type="button" id="prov-new">${icon('plus')}Add provider</button></div>
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th>Provider</th><th>Website</th><th>Courses</th><th></th></tr></thead>
+      <tbody>${p.providers.map(x => `<tr>
+        <td><b>${esc(x.name)}</b></td><td class="fine">${x.website_url ? esc(x.website_url) : '—'}</td><td class="num">${courseCount(x.id)}</td>
+        <td><button class="btn small" type="button" data-prov="${esc(x.id)}">Edit</button></td></tr>`).join('') || '<tr><td colspan="4" class="fine">No providers yet.</td></tr>'}</tbody></table></div>`;
+  const reload = () => courses(body);
+  let t;
+  body.querySelector('#co-search').addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { state.courseSearch = e.target.value; courses(body).then(() => { const s = body.querySelector('#co-search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }); }, 250); });
+  body.querySelector('#co-new').addEventListener('click', () => editCourse(null, p, ix, reload));
+  body.querySelector('#prov-new').addEventListener('click', () => editProvider(null, reload));
+  body.querySelectorAll('[data-course]').forEach(b => b.addEventListener('click', () => editCourse(p.courses.find(c => c.id === b.dataset.course), p, ix, reload)));
+  body.querySelectorAll('[data-prov]').forEach(b => b.addEventListener('click', () => editProvider(p.providers.find(x => x.id === b.dataset.prov), reload)));
+}
+
+function editCourse(c, p, ix, after) {
+  const sup = me.role === 'super_admin';
+  const roleIn = t => p.links.find(l => l.credential_type_id === t && l.course_id === c?.id)?.role || '';
+  const covered = new Set(c ? p.coverage.filter(x => x.course_id === c.id).map(x => x.designation_id) : []);
+  const m = openModal(c ? `Edit ${c.name}` : 'Add course', '', `
+    <form id="co-form" class="form" novalidate>
+      <label for="co-name">Course name</label><input id="co-name" name="name" maxlength="200" required value="${esc(c?.name || '')}">
+      <label for="co-prov">Provider</label><select id="co-prov" name="provider">${p.providers.map(x => `<option value="${esc(x.id)}" ${x.id === c?.provider_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
+      <div class="row2">
+        <div><label for="co-url">Link (optional)</label><input id="co-url" name="url" type="url" placeholder="https://" value="${esc(c?.url || '')}"></div>
+        <div><label for="co-hours">Planning hours (optional)</label><input id="co-hours" name="hours" type="number" min="0" max="1000" step="0.25" value="${esc(c?.hours ?? '')}"></div>
+      </div>
+      <label for="co-notes">Staff notes (not shown to members)</label><textarea id="co-notes" name="notes" maxlength="1000">${esc(c?.notes || '')}</textarea>
+      ${c ? `<label class="check"><input type="checkbox" name="active" ${c.is_active ? 'checked' : ''}> Active (members can upload certificates for it)</label>` : ''}
+      <fieldset><legend>Where it counts</legend><div class="role-grid">
+        ${p.types.map(t => `<label for="co-role-${esc(t.key)}">${esc(t.name)}</label><select id="co-role-${esc(t.key)}" data-type="${esc(t.id)}">
+          <option value="" ${roleIn(t.id) === '' ? 'selected' : ''}>Not used</option><option value="core" ${roleIn(t.id) === 'core' ? 'selected' : ''}>Core</option><option value="elective" ${roleIn(t.id) === 'elective' ? 'selected' : ''}>Elective</option></select>`).join('')}
+      </div></fieldset>
+      <fieldset><legend>Covered by these AVIXA credentials</legend><div class="checks">
+        ${p.designations.map(d => `<label class="check"><input type="checkbox" name="cover" value="${esc(d.id)}" ${covered.has(d.id) ? 'checked' : ''}> ${esc(d.code)}</label>`).join('')}
+      </div><p class="fine">Members holding a ticked credential don’t need a certificate for this course.</p></fieldset>
+      <p class="form-error" id="co-error" hidden></p>
+      <div class="actions">
+        ${c && sup ? '<button type="button" class="btn danger" id="co-delete">Delete course</button>' : ''}
+        <button type="button" class="btn ghost" data-cancel>Cancel</button><button type="submit" class="btn primary">${c ? 'Save' : 'Add course'}</button></div>
+    </form>`, { wide: true });
+  const form = m.querySelector('#co-form');
+  const showErr = msg => { const el = form.querySelector('#co-error'); el.textContent = msg; el.hidden = !msg; };
+  if (!p.providers.length) showErr('Add a provider first.');
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    busy(form.querySelector('button[type=submit]'), async () => {
+      const values = {
+        name: form.name.value.trim(), provider_id: form.provider.value, url: form.url.value.trim() || null,
+        hours: form.hours.value === '' ? null : Number(form.hours.value), notes: form.notes.value.trim() || null,
+        roles: Object.fromEntries([...form.querySelectorAll('select[data-type]')].map(s => [s.dataset.type, s.value || null])),
+        covered_by: [...form.querySelectorAll('input[name=cover]:checked')].map(i => i.value),
+      };
+      if (c) values.is_active = form.active.checked;
+      try {
+        const r = c ? await admin.updateCourse(c.id, values) : await admin.createCourse(values);
+        if (!r.ok) return showErr(r.message);
+        closeModal(); toast((c ? 'Saved.' : 'Course added.') + recheckNote(r.recheck)); after();
+      } catch (err) { showErr(err.message); }
+    });
+  });
+  form.querySelector('#co-delete')?.addEventListener('click', ev => {
     const btn = ev.currentTarget;
     if (btn.dataset.confirm !== '1') {
       btn.dataset.confirm = '1'; btn.textContent = 'Click again to delete';
-      return showErr(`Delete “${a.name}”? If members have already uploaded certificates for it, it will be hidden instead, so their records and files are kept.`);
+      return showErr(`Delete “${c.name}”? It’s removed from every credential. If members have uploaded certificates for it, it will be hidden instead, so their records and files are kept.`);
     }
     busy(btn, async () => {
       let r;
-      try { r = await admin.deleteArea(a.id); } catch (err) { return showErr(err.message); }
+      try { r = await admin.deleteCourse(c.id); } catch (err) { return showErr(err.message); }
       if (!r.ok) return showErr(r.message);
-      const note = recheckNote(r.recheck);
       closeModal();
-      toast((r.result === 'deleted' ? `${a.name} was deleted.` : `${a.name} has uploads, so it was hidden instead of deleted. It no longer counts toward the credential.`) + note);
+      toast((r.result === 'deleted' ? `${c.name} was deleted.` : `${c.name} has uploads, so it was hidden instead of deleted. It no longer counts toward any credential.`) + recheckNote(r.recheck));
       after();
     }, 'Deleting…');
   });
@@ -263,10 +434,9 @@ function editArea(a, providers, links, after) {
 
 function editProvider(p, after) {
   const sup = me.role === 'super_admin';
-  const m = openModal(p ? `Edit ${p.name}` : 'Add provider', p ? '' : 'Then link it to areas from each area’s Edit screen.', `
+  const m = openModal(p ? `Edit ${p.name}` : 'Add provider', p ? '' : 'Then add its courses on this tab.', `
     <form id="pv-form" class="form" novalidate><label for="pv-name">Provider name</label><input id="pv-name" name="name" maxlength="120" required value="${esc(p?.name || '')}">
     <label for="pv-url">Website (optional)</label><input id="pv-url" name="url" type="url" placeholder="https://" value="${esc(p?.website_url || '')}">
-    ${p ? `<label class="check"><input type="checkbox" name="active" ${p.is_active ? 'checked' : ''}> Active (members can pick it)</label>` : ''}
     <p class="form-error" id="pv-error" hidden></p>
     <div class="actions">
       ${p && sup ? '<button type="button" class="btn danger" id="pv-delete">Delete provider</button>' : ''}
@@ -278,7 +448,7 @@ function editProvider(p, after) {
     busy(form.querySelector('button[type=submit]'), async () => {
       const values = { name: form.name.value.trim(), website_url: form.url.value.trim() || null };
       try {
-        const r = p ? await admin.updateProvider(p.id, { ...values, is_active: form.active.checked }) : await admin.createProvider(values);
+        const r = p ? await admin.updateProvider(p.id, values) : await admin.createProvider(values);
         if (!r.ok) return showErr(r.message);
         closeModal(); toast(p ? 'Saved.' : 'Provider added.'); after();
       } catch (err) { showErr(err.message); }
@@ -286,17 +456,12 @@ function editProvider(p, after) {
   });
   form.querySelector('#pv-delete')?.addEventListener('click', ev => {
     const btn = ev.currentTarget;
-    if (btn.dataset.confirm !== '1') {
-      btn.dataset.confirm = '1'; btn.textContent = 'Click again to delete';
-      return showErr(`Delete “${p.name}”? If members have uploaded certificates from it, it will be hidden instead, so their records keep the provider’s name.`);
-    }
+    if (btn.dataset.confirm !== '1') { btn.dataset.confirm = '1'; btn.textContent = 'Click again to delete'; return showErr(`Delete “${p.name}”? Only possible when it has no courses.`); }
     busy(btn, async () => {
       let r;
       try { r = await admin.deleteProvider(p.id); } catch (err) { return showErr(err.message); }
       if (!r.ok) return showErr(r.message);
-      closeModal();
-      toast(r.result === 'deleted' ? `${p.name} was deleted.` : `${p.name} has uploads, so it was hidden instead of deleted.`);
-      after();
+      closeModal(); toast(`${p.name} was deleted.`); after();
     }, 'Deleting…');
   });
 }
@@ -306,7 +471,7 @@ async function team(body) {
   const staff = (await admin.members({ search: '', limit: 200 })).rows.filter(x => x.staff_role);
   const isSuper = me.role === 'super_admin';
   body.innerHTML = `
-    <p class="fine">Admins review uploads and manage areas. Super admins can also manage this team. People must sign in to this site once before you can add them.</p>
+    <p class="fine">Admins review uploads and manage credentials and courses. Super admins can also manage this team. People must sign in to this site once before you can add them.</p>
     ${isSuper ? `<div class="toolbar"><input type="search" id="tm-search" placeholder="Find a member to add" aria-label="Find a member"><div id="tm-results" class="results"></div></div>` : ''}
     <div class="table-wrap"><table class="data"><thead><tr><th>Name</th><th>Role</th><th></th></tr></thead><tbody>
       ${staff.map(s => `<tr><td><b>${esc(s.full_name || 'Unnamed')}</b><div class="fine">${s.mighty_member_id ? `Mighty #${esc(s.mighty_member_id)}` : 'No Mighty link'}</div></td>
@@ -342,18 +507,35 @@ const ACTION = {
   badge_added: 'Mighty badge added', badge_removed: 'Mighty badge removed', badge_sync_failed: 'Mighty badge sync failed',
   tier_lookup_failed: 'Couldn’t read membership tier from Mighty', bootstrap_super_admin: 'First super admin set',
   signin_token_exchange_failed: 'A sign-in was refused by Mighty',
-  insert_competency_areas: 'Added an area', update_competency_areas: 'Edited an area', delete_competency_areas: 'Deleted an area',
+  update_credential_types: 'Edited a credential', set_course_role: 'Moved a course', set_alternatives: 'Changed courses accepted instead',
+  insert_courses: 'Added a course', update_courses: 'Edited a course', delete_courses: 'Deleted a course',
+  add_coverage: 'AVIXA coverage added', remove_coverage: 'AVIXA coverage removed',
   insert_providers: 'Added a provider', update_providers: 'Edited a provider', delete_providers: 'Deleted a provider',
-  insert_provider_areas: 'Linked a provider to an area', delete_provider_areas: 'Unlinked a provider from an area',
 };
 async function audit(body) {
-  const rows = await admin.audit();
+  const [rows, p] = await Promise.all([admin.audit(), admin.program().catch(() => null)]);
+  const ix = p ? indexProgram(p) : null;
+  const typeById = id => p?.types.find(t => t.id === id)?.name || 'a credential';
+  const courseName = id => ix?.course[id]?.name || 'a course';
+  const desigCode = id => ix?.desig[id]?.code || 'AVIXA';
   const who = (id, name) => !id ? 'System' : esc(name || 'Unknown');
-  const FIELD = { name: 'name', description: 'description', sort_order: 'position', is_required: 'required', is_active: 'active', website_url: 'website' };
-  const detail = r => typeof r.details?.name === 'string' ? esc(r.details.name)
-    : r.action.startsWith('update_') ? esc(Object.keys(r.details || {}).map(k => FIELD[k] || k).join(', '))
-    : r.details?.reason ? `“${esc(r.details.reason)}”` : r.action === 'set_role' ? `${esc(r.details?.from || 'none')} → ${esc(r.details?.to || 'none')}` : r.target_type && r.target_type !== 'system' && r.target_type !== 'submission' && r.target_type !== 'profile' && r.target_type !== 'credential' ? esc(Object.keys(r.details || {}).join(', ')) : '';
-  body.innerHTML = `<p class="fine">The latest 150 entries. Every staff action and every change to areas or providers is recorded.</p>
+  const FIELD = { name: 'name', description: 'description', electives_required: 'electives needed', prerequisite_id: 'prerequisite', badge_id: 'Mighty badge',
+    provider_id: 'provider', url: 'link', hours: 'hours', notes: 'notes', is_active: 'active', website_url: 'website' };
+  const changed = d => Object.keys(d || {}).filter(k => k !== 'name').map(k => FIELD[k] || k).join(', ');
+  const detail = r => {
+    const d = r.details || {};
+    switch (r.action) {
+      case 'credential_earned': case 'credential_ended': case 'badge_added': case 'badge_removed': return esc(typeName(d.credential || ''));
+      case 'badge_sync_failed': return esc(`${d.credential ? `${typeName(d.credential)}: ` : ''}${d.message || ''}`);
+      case 'set_course_role': return esc(`${courseName(d.course_id)} in ${typeById(d.credential_type_id)}: ${d.from || 'not used'} → ${d.to || 'removed'}`);
+      case 'set_alternatives': return esc(`${courseName(d.course_id)} in ${typeById(d.credential_type_id)}: ${[...(d.added || []).map(c => `+${courseName(c)}`), ...(d.removed || []).map(c => `−${courseName(c)}`)].join(', ')}`);
+      case 'add_coverage': case 'remove_coverage': return esc(`${desigCode(d.designation_id)} · ${courseName(d.course_id)}`);
+      case 'update_credential_types': case 'update_courses': case 'update_providers': return esc(`${d.name ? `${d.name}: ` : ''}${changed(d)}`);
+      case 'set_role': return `${esc(d.from || 'none')} → ${esc(d.to || 'none')}`;
+      default: return typeof d.name === 'string' ? esc(d.name) : d.reason ? `“${esc(d.reason)}”` : '';
+    }
+  };
+  body.innerHTML = `<p class="fine">The latest 150 entries. Every staff action and every change to credentials, courses or providers is recorded.</p>
     <div class="table-wrap"><table class="data"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Member</th><th>Details</th></tr></thead><tbody>
     ${rows.map(r => `<tr><td class="num">${new Date(r.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td>
       <td>${who(r.actor, r.actor_name)}</td><td>${esc(ACTION[r.action] || r.action.replace(/_/g, ' '))}</td><td>${r.target_user ? who(r.target_user, r.target_name) : ''}</td><td class="fine">${detail(r)}</td></tr>`).join('')}

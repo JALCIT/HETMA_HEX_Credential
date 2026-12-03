@@ -19,15 +19,16 @@ The site and its API are one Cloudflare Worker on one origin (`https://hex-crede
 - All SQL uses bound parameters. Business errors return `{ ok:false, error, message }` without internals; Mighty error details go to the audit log, not to members.
 - Members see only their own profile, uploads and credential, never the staff note on why uploads were paused.
 - Admins can't review or pause their own uploads; super admins can review their own (audited as `self_review`). The last super admin can't be removed (checked inside the same statement, so two demotions at once can't both succeed).
-- Every staff action and every change to areas/providers is written to `audit_log`.
-- D1's free plan allows 50 queries per request: credential re-checks are set-based (a few statements however many members), and badge updates after area changes are capped per request (the hourly job finishes the rest).
+- Every staff action and every change to credentials, courses, AVIXA coverage and providers is written to `audit_log`. Only super admins can change a credential's Mighty badge or delete courses and providers.
+- D1's free plan allows 50 queries per request: credential re-checks load the program and uploads in a fixed number of queries, work out status in the Worker (`worker/lib/rules.js`), and write changes in at most three statements however many members changed. Badge updates after program changes are limited to one per request; the scheduled job (every 15 minutes) finishes the rest, five members per run.
 
 ## Files
 
 - R2 bucket `hex-credential-certificates`, private (no public access). Keys are `<user id>/<random uuid>.<pdf|png|jpg>`, chosen by the Worker.
+- Uploads are for an active course or an AVIXA credential (CTS, CTS-D, CTS-I, ANP). AVIXA proof needs an expiry date that hasn't passed, and stops counting when it expires.
 - Uploads: 10 MB limit (checked on `Content-Length` before storing), PDF/PNG/JPG only, the type must match the file's first bytes (checked on the stored object; mismatches are deleted), 20 per 10 minutes and 60 per day per member, refused when uploads are paused.
 - `GET /api/files/:id` serves a file only to its owner or HETMA staff (others get 404), with its whitelisted type, `nosniff`, `no-store` and a restrictive CSP.
-- The public credential page never exposes files, Mighty IDs, contact details or revoke reasons.
+- The public credential page never exposes files, Mighty IDs, contact details, AVIXA proof or revoke reasons. Staff notes on courses are never sent to members.
 
 ## Hosting
 
@@ -38,4 +39,4 @@ The site and its API are one Cloudflare Worker on one origin (`https://hex-crede
 ## Known risks
 
 - Honor system: a determined member can upload a fake certificate. Mitigations are the attestation, random spot-checks, revocation (which removes the badge) and the audit trail.
-- Badge sync depends on Mighty's Admin API. Failures are recorded (`badge_error`, audit log), retried by the hourly job and retryable from Admin → Members.
+- Badge sync depends on Mighty's Admin API. Failures are recorded (`badge_error`, audit log), retried by the scheduled job and retryable from Admin → Members.

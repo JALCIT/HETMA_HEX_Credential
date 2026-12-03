@@ -34,10 +34,10 @@ export class Client {
   post(path, body = {}) { return this.req('POST', path, body); }
   put(path, body = {}) { return this.req('PUT', path, body); }
   del(path) { return this.req('DELETE', path); }
-  /** PUT /api/uploads like the browser: the file as the body, the form in X-Upload-Meta. */
-  upload(areaId, extra = {}, { bytes = PDF(), type = 'application/pdf', name = 'certificate.pdf' } = {}) {
-    const meta = { area_id: areaId, provider_id: null, provider_other: 'Test Provider', completion_date: '2026-09-01', expires_on: null,
-      file_name: name, file_type: type, attested: true, ...extra };
+  /** PUT /api/uploads like the browser: the file as the body, the form in X-Upload-Meta. `target` is a course ID or { designation_id }. */
+  upload(target, extra = {}, { bytes = PDF(), type = 'application/pdf', name = 'certificate.pdf' } = {}) {
+    const ids = typeof target === 'string' ? { course_id: target } : target;
+    const meta = { completion_date: '2026-09-01', expires_on: null, file_name: name, file_type: type, attested: true, ...ids, ...extra };
     return this.req('PUT', '/api/uploads', new Uint8Array(bytes), { 'content-type': type, 'x-upload-meta': encodeURIComponent(JSON.stringify(meta)) });
   }
 }
@@ -62,10 +62,24 @@ export async function newAdmin(role = 'admin') {
   return c;
 }
 
-export const areas = () => sql('select id from competency_areas where is_active = 1 and is_required = 1 order by sort_order');
-export async function completeAll(client) {
+/** The program: { types: {key: row}, core(key), electives(key), course(name), designation(code) }. */
+export async function program() {
+  const types = Object.fromEntries((await sql('select * from credential_types')).map(t => [t.key, t]));
+  const links = await sql('select l.*, c.name from credential_courses l join courses c on c.id = l.course_id where c.is_active = 1 order by l.sort_order');
+  const courses = Object.fromEntries((await sql('select id, name from courses')).map(c => [c.name, c.id]));
+  const desig = Object.fromEntries((await sql('select id, code from designations')).map(d => [d.code, d.id]));
+  const of = (key, role) => links.filter(l => l.credential_type_id === types[key].id && l.role === role).map(l => l.course_id);
+  return { types, core: k => of(k, 'core'), electives: k => of(k, 'elective'), course: n => courses[n], designation: c => desig[c] };
+}
+/** Uploads every core course and the electives needed for a credential. Returns the last upload result. */
+export async function complete(client, key, P, { skip = [] } = {}) {
   let last;
-  for (const a of await areas()) last = (await client.upload(a.id)).data;
+  await sql('delete from rate_limit_hits where user_id = ?', [client.id]); // tests upload far faster than people do
+  const electives = P.electives(key).filter(c => !skip.includes(c)).slice(0, P.types[key].electives_required);
+  for (const c of [...P.core(key), ...electives]) if (!skip.includes(c)) last = (await client.upload(c)).data;
   return last;
 }
+export const credOf = async (userId, key) => (await sql(`select mc.* from member_credentials mc join credential_types t on t.id = mc.credential_type_id
+                                                         where mc.user_id = ? and t.key = ?`, [userId, key]))[0];
+export const BASIC_BADGE = 25410134;
 export const uuid = () => randomUUID();

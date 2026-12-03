@@ -1,5 +1,5 @@
-// Public credential page: #/c/<slug>. No sign-in. Shows only the name, the date
-// earned, the areas covered and whether the credential is active.
+// Public credential page: #/c/<slug>. No sign-in. Shows the member's name, which HEx
+// credential, when it was earned, the courses it's made of and whether it's active.
 import { publicCredential } from '../api.js';
 import { shell } from '../shell.js';
 import { esc, icon, toast } from '../lib/dom.js';
@@ -10,12 +10,13 @@ export async function renderPublic(slug) {
   let c;
   try { c = await publicCredential(slug || ''); } catch { c = { found: false, error: true }; }
   if (!c.found) {
-    main.innerHTML = `<section class="credential missing"><h1>Credential not found</h1><p>${c.error ? 'We couldn’t check this credential right now. Try again shortly.' : 'This link doesn’t match a HEx Credential. Check that you copied the whole link.'}</p></section>`;
+    main.innerHTML = `<section class="credential missing"><h1>Credential not found</h1><p>${c.error ? 'We couldn’t check this credential right now. Try again shortly.' : 'This link doesn’t match a HEx credential. Check that you copied the whole link.'}</p></section>`;
     return;
   }
   const active = c.status === 'active';
   const id = credentialId(slug, c.earned_at || c.first_earned_at);
-  document.title = active ? `${c.name} · HEx Credential` : 'HEx Credential';
+  document.title = active ? `${c.name} · ${c.credential}` : 'HEx Credential';
+  const list = items => `<ul class="area-list">${items.map(a => `<li>${icon('check')}<span>${esc(a)}</span></li>`).join('')}</ul>`;
   main.innerHTML = `
     <article class="credential ${active ? '' : 'inactive'}">
       <div class="cred-head">
@@ -23,11 +24,11 @@ export async function renderPublic(slug) {
         <div><p class="eyebrow">${active ? 'Verified HETMA credential' : 'HETMA credential'}</p>
           <h1 class="cred-name">${esc(c.name || 'HETMA member')}</h1></div>
       </div>
+      <h2>${esc(c.credential)}</h2>
       ${active ? `
-        <h2>HEx Credential</h2>
-        <p class="lede">Issued by HETMA on ${fmtDate(c.earned_at)} for completed training in every HETMA competency area.</p>
-        <h3 class="eyebrow">Competency areas (${c.areas.length})</h3>
-        <ul class="area-list">${c.areas.map(a => `<li>${icon('check')}<span>${esc(a)}</span></li>`).join('')}</ul>`
+        <p class="lede">Issued by HETMA on ${fmtDate(c.earned_at)}.${c.description ? ` ${esc(c.description)}` : ''}</p>
+        <h3 class="eyebrow">Core courses (${c.core.length})</h3>${list(c.core)}
+        ${c.electives.length ? `<h3 class="eyebrow">Electives (${c.electives.length})</h3>${list(c.electives)}` : ''}`
       : `<div class="notice warn">${icon('info')}<span>This credential is no longer active.</span></div>`}
       <dl class="verify">
         <div><dt>Credential ID</dt><dd class="mono">${esc(id)}</dd></div>

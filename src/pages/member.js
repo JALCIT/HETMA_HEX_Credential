@@ -1,16 +1,18 @@
-// Member dashboard: progress across competency areas, uploads, credential link.
+// Member dashboard: progress on each HEx credential (core courses and electives), AVIXA
+// credentials that cover courses, uploads, and links to earned credentials.
 import { loadMe, submitCertificate, fileUrl } from '../api.js';
 import { shell } from '../shell.js';
-import { esc, icon, toast, openModal, closeModal, busy } from '../lib/dom.js';
+import { esc, icon, toast, openModal, closeModal, busy, safeUrl } from '../lib/dom.js';
 import { openFile } from '../lib/open.js';
-import { areaStatus, progress, fmtDate, checkFile, today, credentialId } from '../lib/credential.js';
+import { itemStatus, progressOf, fmtDate, checkFile, today, credentialId } from '../lib/credential.js';
 
 const LABEL = { none: 'Not started', uploaded: 'Uploaded', verified: 'Verified by HETMA', expired: 'Expired', revoked: 'Revoked by HETMA' };
 const TIER = { higher_ed: 'Higher Ed Hub', general: 'General member', none: '' };
+const hours = h => (h ? `${Number(h)} hr${Number(h) === 1 ? '' : 's'}` : '');
 
-function ring(done, total) {
+function ring(done, total, size = 92) {
   const r = 38, c = 2 * Math.PI * r, f = total ? (c * done) / total : 0;
-  return `<svg class="ring" viewBox="0 0 92 92" role="img" aria-label="${done} of ${total} areas done">
+  return `<svg class="ring" style="width:${size}px;height:${size}px" viewBox="0 0 92 92" role="img" aria-label="${done} of ${total} done">
     <circle cx="46" cy="46" r="${r}" fill="none" class="ring-track" stroke-width="9"/>
     <circle cx="46" cy="46" r="${r}" fill="none" class="ring-fill" stroke-width="9" stroke-linecap="round" stroke-dasharray="${f} ${c}" transform="rotate(-90 46 46)"/>
     <text x="46" y="52" text-anchor="middle">${done}/${total}</text></svg>`;
@@ -21,96 +23,189 @@ export async function renderMember(session, params) {
   const main = shell('<p class="loading">Loading your progress…</p>', { user, role: session.role });
   let me;
   try {
-    me = await loadMe(); // the server re-checks the credential first (an upload may have expired)
+    me = await loadMe(); // the server re-checks credentials first (an upload may have expired)
   } catch (e) { main.innerHTML = `<div class="notice error">${esc(e.message)}</div>`; return; }
-  // Re-render with the role known (shows the Admin link for staff).
-  const page = shell('', { user, role: me.role });
-  draw(page, user, me, params);
+  const page = shell('', { user, role: me.role }); // re-render with the role known (Admin link)
+  draw(page, me, params, null);
 }
 
-function draw(page, user, me, params) {
-  const { profile, credential, areas, submissions } = me;
-  const p = progress(areas, submissions);
-  const active = credential?.status === 'active';
-  const publicUrl = credential?.slug ? `${location.origin}/#/c/${credential.slug}` : '';
+function draw(page, me, params, openKey) {
+  const { profile, credentials, submissions } = me;
+  const course = Object.fromEntries(me.courses.map(c => [c.id, c]));
+  const desig = Object.fromEntries(me.designations.map(d => [d.id, d]));
+  const typeName = Object.fromEntries(credentials.map(c => [c.id, c.name]));
   const tier = TIER[profile?.membership_tier] || '';
+  const blocked = Boolean(profile?.upload_blocked);
+  const earned = credentials.filter(c => c.status === 'active');
+  const firstOpen = openKey || credentials.find(c => c.status !== 'active')?.key;
+
   page.innerHTML = `
     ${params.get('welcome') ? `<div class="notice ok">${icon('check')}<span>Welcome to HETMA! Your community account is ready, and you can start uploading certificates.</span></div>` : ''}
-    ${profile?.upload_blocked ? `<div class="notice error">${icon('lock')}<span>Uploads are paused on your account. Contact HETMA for details.</span></div>` : ''}
-    ${active ? `
-      <section class="earned" aria-label="Credential earned">
-        <div class="earned-head"><img src="/assets/hetma-logo.svg" alt="" width="52" height="52"><div>
-          <p class="eyebrow">Credential earned ${fmtDate(credential.earned_at)}</p>
-          <h2>You’ve earned the HEx Credential</h2></div></div>
-        <p>Your HETMA badge is on your community profile. Share your credential page, or add it to LinkedIn: <b>Add profile section → Licenses &amp; certifications</b>, with <b>HETMA</b> as the issuing organization, <b>${esc(credentialId(credential.slug, credential.earned_at))}</b> as the credential ID and the link below as the credential URL.</p>
-        <div class="copyrow"><code id="cred-url">${esc(publicUrl)}</code>
-          <button class="btn" type="button" data-copy>${icon('share')}Copy link</button>
-          <a class="btn ghost" href="#/c/${esc(credential.slug)}">View page</a></div>
-      </section>` : credential?.status === 'inactive' ? `
-      <div class="notice warn">${icon('info')}<span>Your HEx Credential is no longer active because an upload was revoked or expired. Upload the missing areas to restore it.</span></div>` : ''}
-    <section class="progress card">
-      ${ring(p.done, p.total)}
-      <div class="progress-text">
+    ${blocked ? `<div class="notice error">${icon('lock')}<span>Uploads are paused on your account. Contact HETMA for details.</span></div>` : ''}
+    ${earned.map(c => earnedCard(c)).join('')}
+    ${credentials.filter(c => c.status === 'inactive').map(c => `<div class="notice warn">${icon('info')}<span>Your ${esc(c.name)} credential is no longer active because an upload was revoked or expired, or the requirements changed. Complete what’s missing below to restore it.</span></div>`).join('')}
+
+    <section class="card overview" aria-label="Your progress">
+      <div class="overview-head">
         <p class="eyebrow">${esc(profile?.full_name || 'Your progress')}${tier ? ` · ${esc(tier)}` : ''}</p>
-        <h1>${active ? 'All areas complete' : p.total - p.done === 1 ? '1 area left to your HEx Credential' : `${p.total - p.done} areas left to your HEx Credential`}</h1>
-        <div class="chips">
-          <span class="chip s-uploaded">${p.done} done</span>
-          <span class="chip s-verified">${p.verified} verified by HETMA</span>
-          ${p.revoked ? `<span class="chip s-revoked">${p.revoked} revoked</span>` : ''}
-          ${p.expired ? `<span class="chip s-expired">${p.expired} expired</span>` : ''}
-          <span class="chip s-none">${p.none} not started</span>
-        </div>
-        <p class="fine">Uploads count as soon as you submit them. HETMA spot-checks certificates and may revoke any that aren’t genuine.</p>
+        <h1>Your HEx credentials</h1>
+        <p class="fine">Each credential needs all of its core courses plus a number of electives. One certificate counts toward every credential that uses that course. Uploads count as soon as you submit them; HETMA spot-checks certificates and may revoke any that aren’t genuine.</p>
+      </div>
+      <div class="minis">${credentials.map(c => { const p = progressOf(c.progress); return `
+        <a class="mini" href="#cred-${esc(c.key)}" data-jump="${esc(c.key)}">${ring(p.done, p.total, 76)}
+          <span><b>${esc(c.name)}</b><span class="fine">${c.status === 'active' ? 'Earned' : !c.progress.prerequisiteMet && c.prerequisite_id ? `After ${esc(typeName[c.prerequisite_id] || 'its prerequisite')}` : `${p.total - p.done} to go`}</span></span></a>`; }).join('')}
       </div>
     </section>
-    <section aria-label="Competency areas"><ul class="areas">
-      ${areas.map(a => areaRow(a, submissions, profile)).join('')}
-    </ul></section>`;
 
-  page.querySelector('[data-copy]')?.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(publicUrl); toast('Link copied.'); }
-    catch { const r = document.createRange(); r.selectNodeContents(page.querySelector('#cred-url')); getSelection().removeAllRanges(); getSelection().addRange(r); toast('Press Ctrl+C to copy the selected link.'); }
-  });
-  page.querySelectorAll('[data-upload]').forEach(b => b.addEventListener('click', () => openUpload(user, me, b.dataset.upload, () => refresh(page, user))));
+    <section class="card" aria-labelledby="avixa-title">
+      <h2 id="avixa-title" class="block-title">AVIXA credentials</h2>
+      <p class="fine">If you hold a current CTS, CTS-D, CTS-I or ANP, upload your AVIXA certificate with its expiry date. It covers the courses listed, so you don’t need separate certificates for them.</p>
+      <ul class="rows">${me.designations.map(d => designationRow(d, submissions, course, blocked)).join('')}</ul>
+    </section>
+
+    ${credentials.map(c => credentialBlock(c, { course, desig, typeName, submissions, blocked, open: c.key === firstOpen })).join('')}`;
+
+  page.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', async () => {
+    const url = b.dataset.copy;
+    try { await navigator.clipboard.writeText(url); toast('Link copied.'); } catch { toast('Copy the link from the page.', 'error'); }
+  }));
+  page.querySelectorAll('[data-jump]').forEach(a => a.addEventListener('click', e => {
+    e.preventDefault();
+    const d = page.querySelector(`#cred-${a.dataset.jump}`);
+    if (d) { d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  }));
+  const after = key => () => refresh(page, key);
+  page.querySelectorAll('[data-upload]').forEach(b => b.addEventListener('click', () => {
+    const options = b.dataset.upload.split(',');
+    openUpload({ kind: 'course', options, course }, b.closest('details')?.dataset.key, after(b.closest('details')?.dataset.key));
+  }));
+  page.querySelectorAll('[data-upload-designation]').forEach(b => b.addEventListener('click', () => openUpload({ kind: 'designation', designation: desig[b.dataset.uploadDesignation], course }, null, after(null))));
   page.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => openFile(fileUrl(b.dataset.view))));
 }
 
-function areaRow(area, submissions, profile) {
-  const { status, submission: s } = areaStatus(area.id, submissions);
-  const provider = s ? (s.provider?.name || `${s.provider_other} (other)`) : '';
-  const meta = s ? `${esc(provider)} · completed ${fmtDate(s.completion_date)}${s.expires_on ? ` · ${status === 'expired' ? 'expired' : 'expires'} ${fmtDate(s.expires_on)}` : ''}` : (area.is_required ? 'No certificate uploaded yet' : 'Optional area');
-  const canUpload = !profile?.upload_blocked && ['none', 'revoked', 'expired'].includes(status);
-  return `<li class="area" data-area="${esc(area.id)}">
-    <div class="area-main">
-      <span class="area-name">${esc(area.name)}</span>
-      <span class="meta">${meta}</span>
+function earnedCard(c) {
+  const url = `${location.origin}/#/c/${c.slug}`;
+  return `<section class="earned" aria-label="${esc(c.name)} earned">
+    <div class="earned-head"><img src="/assets/hetma-logo.svg" alt="" width="52" height="52"><div>
+      <p class="eyebrow">Earned ${fmtDate(c.earned_at)}</p>
+      <h2>You’ve earned ${esc(c.name)}</h2></div></div>
+    <p>It’s on your community profile as a badge. Share your credential page, or add it to LinkedIn: <b>Add profile section → Licenses &amp; certifications</b>, with <b>HETMA</b> as the issuing organization, <b>${esc(credentialId(c.slug, c.earned_at))}</b> as the credential ID and the link below as the credential URL.</p>
+    <div class="copyrow"><code>${esc(url)}</code>
+      <button class="btn" type="button" data-copy="${esc(url)}">${icon('share')}Copy link</button>
+      <a class="btn ghost" href="#/c/${esc(c.slug)}">View page</a></div>
+  </section>`;
+}
+
+function designationRow(d, submissions, course, blocked) {
+  const { status, submission: s } = itemStatus(d.id, submissions, 'designation_id');
+  const covers = d.covers.map(id => course[id]?.name).filter(Boolean);
+  const canUpload = !blocked && ['none', 'revoked', 'expired'].includes(status);
+  return `<li class="row-item">
+    <div class="row-main">
+      <span class="row-name">${esc(d.code)} <span class="fine">· ${esc(d.name)}</span></span>
+      <span class="meta">${covers.length ? `Covers: ${esc(covers.join(', '))}` : 'Doesn’t cover any courses yet'}${s && status !== 'revoked' ? ` · ${status === 'expired' ? 'expired' : 'expires'} ${fmtDate(s.expires_on)}` : ''}</span>
       ${status === 'revoked' && s.revoke_reason ? `<div class="reason"><b>HETMA’s note:</b> ${esc(s.revoke_reason)}</div>` : ''}
     </div>
-    <div class="area-actions">
-      <span class="chip s-${status}">${LABEL[status]}</span>
+    <div class="row-actions">
+      ${status === 'none' ? '' : `<span class="chip s-${status}">${LABEL[status]}</span>`}
       ${s && status !== 'revoked' ? `<button class="btn small ghost" type="button" data-view="${esc(s.id)}">${icon('eye')}View</button>` : ''}
-      ${canUpload ? `<button class="btn small primary" type="button" data-upload="${esc(area.id)}">${icon('upload')}${status === 'none' ? 'Upload' : 'Upload again'}</button>` : ''}
+      ${canUpload ? `<button class="btn small ${status === 'none' ? '' : 'primary'}" type="button" data-upload-designation="${esc(d.id)}">${icon('upload')}${status === 'none' ? 'I hold this' : 'Upload again'}</button>` : ''}
     </div></li>`;
 }
 
-async function refresh(page, user) {
-  const me = await loadMe();
-  draw(page, user, me, new URLSearchParams());
+function courseLine(c) {
+  if (!c) return '';
+  const link = safeUrl(c.url);
+  return `${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">${esc(c.name)}</a>` : esc(c.name)}`;
 }
 
-function openUpload(user, me, areaId, done) {
-  const area = me.areas.find(a => a.id === areaId);
-  const linked = new Set(me.links.filter(l => l.area_id === areaId).map(l => l.provider_id));
-  const list = me.providers.filter(p => linked.has(p.id));
-  const options = (list.length ? list : me.providers).map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
-  const modal = openModal(area.name, 'Upload the certificate of completion your training provider gave you. It counts as soon as you submit.', `
+function credentialBlock(c, ctx) {
+  const p = c.progress;
+  const prog = progressOf(p);
+  const locked = c.prerequisite_id && !p.prerequisiteMet;
+  const status = c.status === 'active' ? '<span class="chip s-verified">Earned</span>'
+    : c.status === 'inactive' ? '<span class="chip s-expired">No longer active</span>'
+    : `<span class="chip s-none">${prog.done} of ${prog.total}</span>`;
+  return `<details class="cred-block card" id="cred-${esc(c.key)}" data-key="${esc(c.key)}" ${ctx.open ? 'open' : ''}>
+    <summary><span class="cred-title"><span class="block-title">${esc(c.name)}</span>${status}</span>
+      <span class="fine">${esc(c.description || '')}</span></summary>
+    ${locked ? `<div class="notice">${icon('lock')}<span>Earn ${esc(ctx.typeName[c.prerequisite_id] || 'the prerequisite')} first. You can upload these now; they’ll count as soon as you have it.</span></div>` : ''}
+    <h3 class="sub">Core courses <span class="fine">· ${p.coreMet} of ${p.coreTotal} done, all required</span></h3>
+    <ul class="rows">${p.core.map(r => coreRow(r, ctx)).join('') || '<li class="row-item fine">No core courses.</li>'}</ul>
+    <h3 class="sub">Electives <span class="fine">· ${Math.min(p.electivesCounted, p.electivesRequired)} of ${p.electivesRequired} needed${p.electivesCounted > p.electivesRequired ? ` (${p.electivesCounted} done)` : ''}</span></h3>
+    <ul class="rows">${p.electives.map(e => electiveRow(e, ctx)).join('') || '<li class="row-item fine">No electives.</li>'}</ul>
+  </details>`;
+}
+
+// One row's status chip, note and buttons, from what satisfies it (or the best upload to show).
+function rowState(courseIds, satisfiedBy, via, designationId, ctx) {
+  if (via === 'designation') return { chip: `<span class="chip s-verified">Covered by ${esc(ctx.desig[designationId]?.code || 'AVIXA')}</span>`, sub: null, upload: false };
+  const show = satisfiedBy ? itemStatus(satisfiedBy, ctx.submissions)
+    : courseIds.map(id => itemStatus(id, ctx.submissions)).find(x => x.status !== 'none') || { status: 'none', submission: null };
+  const s = show.submission;
+  return {
+    status: show.status,
+    chip: show.status === 'none' ? '' : `<span class="chip s-${show.status}">${LABEL[show.status]}</span>`,
+    view: s && show.status !== 'revoked' ? `<button class="btn small ghost" type="button" data-view="${esc(s.id)}">${icon('eye')}View</button>` : '',
+    sub: s,
+    upload: !ctx.blocked && !satisfiedBy,
+  };
+}
+
+function coreRow(r, ctx) {
+  const main = ctx.course[r.course_id];
+  const options = [r.course_id, ...r.alternatives].filter(id => ctx.course[id]);
+  const st = rowState(options, r.satisfied_by, r.via, r.designation_id, ctx);
+  const usedAlt = r.satisfied_by && r.satisfied_by !== r.course_id ? ctx.course[r.satisfied_by] : null;
+  const s = st.sub;
+  const meta = [main?.provider, hours(main?.hours)].filter(Boolean).join(' · ');
+  return `<li class="row-item">
+    <div class="row-main">
+      ${r.label ? `<span class="eyebrow">${esc(r.label)}</span>` : ''}
+      <span class="row-name">${courseLine(main)}</span>
+      <span class="meta">${esc(meta)}${s && st.status !== 'revoked' ? ` · completed ${fmtDate(s.completion_date)}${s.expires_on ? ` · ${st.status === 'expired' ? 'expired' : 'expires'} ${fmtDate(s.expires_on)}` : ''}` : ''}</span>
+      ${options.length > 1 ? `<span class="meta">${usedAlt ? `Met with <b>${esc(usedAlt.name)}</b> (${esc(usedAlt.provider)})` : `Also accepted: ${options.slice(1).map(id => `${courseLine(ctx.course[id])} (${esc(ctx.course[id].provider)})`).join(', ')}`}</span>` : ''}
+      ${st.status === 'revoked' && s?.revoke_reason ? `<div class="reason"><b>HETMA’s note:</b> ${esc(s.revoke_reason)}</div>` : ''}
+    </div>
+    <div class="row-actions">${st.chip}${st.view || ''}
+      ${st.upload ? `<button class="btn small ${st.status === 'none' ? 'primary' : 'primary'}" type="button" data-upload="${esc(options.join(','))}">${icon('upload')}${st.status === 'none' ? 'Upload' : 'Upload again'}</button>` : ''}
+    </div></li>`;
+}
+
+function electiveRow(e, ctx) {
+  const c = ctx.course[e.course_id];
+  const st = rowState([e.course_id], e.done && e.via === 'upload' ? e.course_id : null, e.via, e.designation_id, ctx);
+  const s = st.sub;
+  const meta = [c?.provider, hours(c?.hours)].filter(Boolean).join(' · ');
+  return `<li class="row-item">
+    <div class="row-main">
+      <span class="row-name">${courseLine(c)}</span>
+      <span class="meta">${esc(meta)}${s && st.status !== 'revoked' ? ` · completed ${fmtDate(s.completion_date)}` : ''}${e.done && !e.counted ? ' · <b>already used for a core course here</b>' : ''}</span>
+      ${st.status === 'revoked' && s?.revoke_reason ? `<div class="reason"><b>HETMA’s note:</b> ${esc(s.revoke_reason)}</div>` : ''}
+    </div>
+    <div class="row-actions">${st.chip}${st.view || ''}
+      ${st.upload ? `<button class="btn small" type="button" data-upload="${esc(e.course_id)}">${icon('upload')}${st.status === 'none' ? 'Upload' : 'Upload again'}</button>` : ''}
+    </div></li>`;
+}
+
+async function refresh(page, openKey) {
+  const me = await loadMe();
+  draw(page, me, new URLSearchParams(), openKey);
+  if (openKey) page.querySelector(`#cred-${openKey}`)?.scrollIntoView({ block: 'start' });
+}
+
+function openUpload(target, credKey, done) {
+  const isDesig = target.kind === 'designation';
+  const options = isDesig ? [] : target.options.map(id => target.course[id]).filter(Boolean);
+  const title = isDesig ? `AVIXA ${target.designation.code}` : options.length > 1 ? 'Upload a certificate' : options[0].name;
+  const subtitle = isDesig ? `${target.designation.name}. Upload your AVIXA certificate; it covers the courses mapped to it until it expires.`
+    : options.length > 1 ? 'Any one of these courses counts. Pick the one your certificate is for.' : `${options[0].provider}. Upload the certificate of completion the provider gave you.`;
+  const modal = openModal(title, subtitle, `
     <form id="upload-form" class="form" novalidate>
-      <label for="up-provider">Training provider</label>
-      <select id="up-provider" name="provider">${options}<option value="other">Other (not listed)</option></select>
-      <div id="up-other-wrap" hidden><label for="up-other">Provider name</label><input id="up-other" name="other" maxlength="120" placeholder="e.g. Biamp Systems Academy"></div>
+      ${options.length > 1 ? `<label for="up-course">Course</label><select id="up-course" name="course">${options.map(c => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.provider)})</option>`).join('')}</select>` : ''}
       <div class="row2">
-        <div><label for="up-date">Completion date</label><input id="up-date" name="completion" type="date" max="${today()}" value="${today()}" required></div>
-        <div><label for="up-exp">Expires (optional)</label><input id="up-exp" name="expires" type="date"></div>
+        <div><label for="up-date">${isDesig ? 'Date earned' : 'Completion date'}</label><input id="up-date" name="completion" type="date" max="${today()}" value="${today()}" required></div>
+        <div><label for="up-exp">${isDesig ? 'Expires' : 'Expires (optional)'}</label><input id="up-exp" name="expires" type="date" ${isDesig ? `min="${today()}" required` : ''}></div>
       </div>
       <label for="up-file">Certificate file</label>
       <input id="up-file" name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" required>
@@ -122,7 +217,6 @@ function openUpload(user, me, areaId, done) {
   const form = modal.querySelector('#upload-form');
   const err = form.querySelector('#up-error');
   const showErr = m => { err.textContent = m; err.hidden = !m; };
-  form.provider.addEventListener('change', () => { form.querySelector('#up-other-wrap').hidden = form.provider.value !== 'other'; });
   form.attest.addEventListener('change', () => { form.querySelector('#up-submit').disabled = !form.attest.checked; });
   form.addEventListener('submit', e => {
     e.preventDefault();
@@ -131,21 +225,18 @@ function openUpload(user, me, areaId, done) {
       const file = form.file.files[0];
       const problem = await checkFile(file);
       if (problem) return showErr(problem);
-      if (form.provider.value === 'other' && !form.other.value.trim()) return showErr('Enter the training provider’s name.');
-      if (!form.completion.value) return showErr('Add the date you completed the training.');
+      if (!form.completion.value) return showErr(isDesig ? 'Add the date you earned it.' : 'Add the date you completed the training.');
+      if (isDesig && !form.expires.value) return showErr('Add the date your AVIXA credential expires.');
       if (!form.attest.checked) return showErr('Tick the statement to confirm the certificate is genuine.');
+      const courseId = isDesig ? null : (form.course?.value || options[0].id);
       try {
         const r = await submitCertificate(file, {
-          area_id: areaId,
-          provider_id: form.provider.value === 'other' ? null : form.provider.value,
-          provider_other: form.provider.value === 'other' ? form.other.value.trim() : null,
+          course_id: courseId, designation_id: isDesig ? target.designation.id : null,
           completion_date: form.completion.value, expires_on: form.expires.value || null,
         });
         if (!r.ok) return showErr(r.message);
         closeModal();
-        if (r.credential_changed && r.credential_status === 'active') {
-          toast('All areas done. You’ve earned the HEx Credential!');
-        } else toast(`${area.name} is done. It counts toward your credential now.`);
+        toast(r.earned?.length ? `Congratulations, you’ve earned a new HEx credential!` : isDesig ? `AVIXA ${target.designation.code} added. It covers its courses now.` : 'Uploaded. It counts toward your credentials now.');
         done();
       } catch (e2) { showErr(e2.message); }
     }, 'Uploading…');

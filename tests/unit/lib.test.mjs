@@ -1,27 +1,28 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { areaStatus, progress, credentialId, checkFile, isExpired } from '../../src/lib/credential.js';
+import { itemStatus, progressOf, credentialId, checkFile, isExpired } from '../../src/lib/credential.js';
 import { loadConfig, lookupTier } from '../../worker/lib/mighty.js';
 import { sha256 as pkceChallenge, readCookie, randomToken } from '../../worker/lib/util.js';
 
-const sub = (area, extra = {}) => ({ area_id: area, status: 'active', verified_at: null, expires_on: null, ...extra });
+const sub = (course, extra = {}) => ({ course_id: course, status: 'active', verified_at: null, expires_on: null, ...extra });
 
-describe('area status and progress', () => {
+describe('course status and progress', () => {
   it('prefers a verified, unexpired upload', () => {
-    const s = [sub('a'), sub('a', { verified_at: '2026-10-01' })];
-    expect(areaStatus('a', s, '2026-10-20').status).toBe('verified');
+    const s = [sub('a'), sub('a', { verified_at: '2026-09-02' })];
+    expect(itemStatus('a', s, 'course_id', '2026-10-20').status).toBe('verified');
   });
   it('reports expired, revoked and not started', () => {
-    expect(areaStatus('a', [sub('a', { expires_on: '2026-01-01' })], '2026-10-20').status).toBe('expired');
-    expect(areaStatus('a', [sub('a', { status: 'revoked' })], '2026-10-20').status).toBe('revoked');
-    expect(areaStatus('a', [], '2026-10-20').status).toBe('none');
+    expect(itemStatus('a', [sub('a', { expires_on: '2026-01-01' })], 'course_id', '2026-10-20').status).toBe('expired');
+    expect(itemStatus('a', [sub('a', { status: 'revoked' })], 'course_id', '2026-10-20').status).toBe('revoked');
+    expect(itemStatus('a', [], 'course_id', '2026-10-20').status).toBe('none');
   });
   it('an upload expiring today still counts', () => {
-    expect(isExpired({ expires_on: '2026-10-20' }, '2026-10-20')).toBe(false);
+    expect(itemStatus('a', [sub('a', { expires_on: '2026-10-20' })], 'course_id', '2026-10-20').status).toBe('uploaded');
   });
-  it('counts only required areas', () => {
-    const areas = [{ id: 'a', is_required: true }, { id: 'b', is_required: true }, { id: 'c', is_required: false }];
-    const p = progress(areas, [sub('a'), sub('c')], '2026-10-20');
-    expect(p).toMatchObject({ total: 2, done: 1, none: 1 });
+  it('works for AVIXA proof too', () => {
+    expect(itemStatus('d', [{ ...sub(null), designation_id: 'd' }], 'designation_id', '2026-10-20').status).toBe('uploaded');
+  });
+  it('progress counts electives only up to the number needed', () => {
+    expect(progressOf({ coreMet: 3, coreTotal: 5, electivesCounted: 6, electivesRequired: 4 })).toEqual({ done: 7, total: 9 });
   });
 });
 

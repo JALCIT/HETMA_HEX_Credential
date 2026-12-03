@@ -1,14 +1,16 @@
 import { test, expect } from '@playwright/test';
-import { signInAs, uploadArea, areaRow, noHorizontalOverflow, pdf, MIGHTY } from './helpers.mjs';
+import { signInAs, uploadCourse, courseRow, noHorizontalOverflow, pdf, MIGHTY, BASIC_BADGE } from './helpers.mjs';
 
-test('a member signs in with Mighty, uploads the missing areas and earns the credential', async ({ page }) => {
-  await signInAs(page, 1001); // Jordan Rivera: 7 of 10 done in the demo data
-  await expect(page.getByRole('heading', { name: '3 areas left to your HEx Credential' })).toBeVisible();
+test('a member signs in with Mighty, finishes HEx Basic and earns it', async ({ page }) => {
+  await signInAs(page, 1001); // Jordan Rivera: holds AVIXA CTS; AV Associate and 2 electives to go
+  await expect(page.getByRole('heading', { name: 'Your HEx credentials' })).toBeVisible();
   await expect(page.getByText('Higher Ed Hub')).toBeVisible();
+  await expect(courseRow(page, 'basic', 'CTS 1: AV Technology')).toContainText('Covered by CTS');
+  await expect(page.locator('a.mini', { hasText: 'HEx Networking' })).toContainText('After HEx Basic');
   await noHorizontalOverflow(page);
 
   // A file that isn't really a PDF is refused before upload.
-  await areaRow(page, 'Digital signage').getByRole('button', { name: /Upload/ }).click();
+  await courseRow(page, 'basic', 'AV Associate').getByRole('button', { name: /Upload/ }).click();
   const dialog = page.getByRole('dialog');
   await dialog.locator('#up-file').setInputFiles({ name: 'fake.pdf', mimeType: 'application/pdf', buffer: Buffer.from('<html>' + 'x'.repeat(300)) });
   await dialog.locator('#up-attest').check();
@@ -16,30 +18,44 @@ test('a member signs in with Mighty, uploads the missing areas and earns the cre
   await expect(dialog.getByText('doesn’t look like a real PDF')).toBeVisible();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
 
-  await uploadArea(page, 'Digital signage');
+  await uploadCourse(page, 'basic', 'AV Associate');
   // View opens the certificate in a new tab and leaves this page where it is.
-  const [file] = await Promise.all([page.context().waitForEvent('page'), areaRow(page, 'Digital signage').getByRole('button', { name: 'View' }).click()]);
+  const [file] = await Promise.all([page.context().waitForEvent('page'), courseRow(page, 'basic', 'AV Associate').getByRole('button', { name: 'View' }).click()]);
   await file.waitForLoadState();
   expect(file.url()).toMatch(/\/api\/files\/[0-9a-f-]{36}$/);
   expect(page.url()).toMatch(/#\/me/);
   await file.close();
-  await uploadArea(page, 'AV design & standards');
-  await expect(page.getByRole('heading', { name: '1 area left to your HEx Credential' })).toBeVisible();
-  await uploadArea(page, 'Accessibility & ADA compliance');
-  await expect(page.getByRole('heading', { name: 'You’ve earned the HEx Credential' })).toBeVisible();
-  await expect(page.locator('#cred-url')).toContainText('/#/c/');
+  await uploadCourse(page, 'basic', 'Pro Audio Learning Path – Level 1');
+  await uploadCourse(page, 'basic', 'Math Basics');
+  await expect(page.getByRole('heading', { name: 'You’ve earned HEx Basic' })).toBeVisible();
 
   // The Mighty badge was added (mock records it).
-  await expect.poll(async () => (await (await fetch(`${MIGHTY}/__mock/state`)).json()).badges['1001']).toEqual([777]);
+  await expect.poll(async () => (await (await fetch(`${MIGHTY}/__mock/state`)).json()).badges['1001']).toEqual([BASIC_BADGE]);
 
   // The public page works without signing in.
-  const url = await page.locator('#cred-url').textContent();
+  const url = await page.locator('.earned code').first().textContent();
   const pub = await page.context().browser().newPage();
   await pub.goto(url);
   await expect(pub.getByRole('heading', { name: 'Jordan Rivera' })).toBeVisible();
+  await expect(pub.getByRole('heading', { name: 'HEx Basic' })).toBeVisible();
   await expect(pub.getByText('Active', { exact: true })).toBeVisible();
-  await expect(pub.locator('.area-list li')).toHaveCount(10);
+  await expect(pub.locator('.area-list').first().locator('li')).toHaveCount(8);
   await noHorizontalOverflow(pub);
+});
+
+test('a member adds proof of an AVIXA credential with its expiry date', async ({ page }) => {
+  await signInAs(page, 1002); // Priya
+  const row = page.locator('li.row-item', { has: page.locator('.row-name', { hasText: /^ANP/ }) });
+  await row.getByRole('button', { name: 'I hold this' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('#up-file').setInputFiles(pdf('anp.pdf'));
+  await dialog.locator('#up-attest').check();
+  await dialog.getByRole('button', { name: 'Submit' }).click();
+  await expect(dialog.getByText('Add the date your AVIXA credential expires.')).toBeVisible();
+  await dialog.locator('#up-exp').fill('2029-06-30');
+  await dialog.getByRole('button', { name: 'Submit' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(row).toContainText('expires Jun 30, 2029');
 });
 
 test('the sign-in page explains cancelled sign-ins', async ({ page }) => {
@@ -56,7 +72,8 @@ test('a new person joins HETMA and lands back in the app', async ({ page }) => {
   await page.locator('#continue').click();
   await page.locator('a[data-member="1003"]').click();
   await expect(page.getByText('Welcome to HETMA!')).toBeVisible();
-  await expect(page.getByRole('heading', { name: '10 areas left to your HEx Credential' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Your HEx credentials' })).toBeVisible();
+  await expect(page.locator('#cred-basic')).toHaveAttribute('open', '');
 });
 
 test('an unknown credential link says so', async ({ page }) => {

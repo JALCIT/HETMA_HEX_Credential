@@ -1,6 +1,7 @@
-// Member routes: who am I, my progress, uploads and viewing certificate files.
-import { json, fail, now, uuid, isUuid, isDate, str, bools, notFound } from '../lib/util.js';
-import { recompute, recomputeOne } from '../lib/credential.js';
+// Member routes: who am I, my progress on each credential, uploads and viewing certificate files.
+import { json, fail, now, today, uuid, isUuid, isDate, str, notFound } from '../lib/util.js';
+import { recompute, recomputeOne, defsStatements, defsFrom } from '../lib/credential.js';
+import { evaluate } from '../lib/rules.js';
 import { syncBadge } from '../lib/mighty.js';
 import { rateLimited } from '../lib/ratelimit.js';
 
@@ -9,30 +10,38 @@ const TYPES = { 'application/pdf': { ext: 'pdf', magic: [0x25, 0x50, 0x44, 0x46]
 
 export const session = (req, env, ctx, user) => json({ ok: true, user: { id: user.id, full_name: user.full_name, mighty_member_id: user.mighty_member_id, membership_tier: user.membership_tier, upload_blocked: user.upload_blocked }, role: user.role });
 
-/** GET /api/me — re-checks the credential (an upload may have expired), then everything the dashboard needs. */
+/** GET /api/me — re-checks credentials (an upload may have expired), then everything the dashboard needs. */
 export async function me(req, env, ctx, user) {
   const r = await recompute(env, user.id);
-  if (r.earned.length || r.ended.length) ctx.waitUntil(syncBadge(env, user.id));
+  if (r.users.length) ctx.waitUntil(syncBadge(env, user.id));
   const db = env.DB;
-  const [cred, areas, providers, links, subs] = await db.batch([
-    db.prepare('select slug, status, first_earned_at, earned_at, ended_at from credentials where user_id = ?').bind(user.id),
-    db.prepare('select id, name, description, sort_order, is_required from competency_areas where is_active = 1 order by sort_order, name'),
-    db.prepare('select id, name from providers where is_active = 1 order by name collate nocase'),
-    db.prepare('select provider_id, area_id from provider_areas'),
-    db.prepare(`select s.id, s.area_id, s.provider_id, s.provider_other, s.completion_date, s.expires_on, s.file_name, s.file_type,
-                       s.status, s.verified_at, s.revoked_at, s.revoke_reason, s.submitted_at, p.name as provider_name
-                  from submissions s left join providers p on p.id = s.provider_id
-                 where s.user_id = ? order by s.submitted_at desc`).bind(user.id),
+  const res = await db.batch([
+    ...defsStatements(db),
+    db.prepare('select credential_type_id, slug, status, first_earned_at, earned_at, ended_at from member_credentials where user_id = ?').bind(user.id),
+    db.prepare(`select c.id, c.name, c.url, c.hours, p.name as provider from courses c join providers p on p.id = c.provider_id where c.is_active = 1`),
+    db.prepare('select id, code, name from designations order by sort_order'),
+    db.prepare(`select id, course_id, designation_id, completion_date, expires_on, file_name, file_type,
+                       status, verified_at, revoked_at, revoke_reason, submitted_at
+                  from submissions where user_id = ? order by submitted_at desc`).bind(user.id),
   ]);
+  const defs = defsFrom(res);
+  const [mine, courses, designations, subs] = res.slice(4).map(x => x.results);
+  const on = today();
+  const live = subs.filter(s => s.status === 'active' && (!s.expires_on || s.expires_on >= on));
+  const results = evaluate(defs, { courses: live.filter(s => s.course_id).map(s => s.course_id), designations: live.filter(s => s.designation_id).map(s => s.designation_id) });
+  const status = Object.fromEntries(mine.map(m => [m.credential_type_id, m]));
   return json({
     ok: true,
     profile: { id: user.id, full_name: user.full_name, membership_tier: user.membership_tier, upload_blocked: user.upload_blocked, mighty_member_id: user.mighty_member_id },
     role: user.role,
-    credential: cred.results[0] || null,
-    areas: areas.results.map(a => bools(a, ['is_required'])),
-    providers: providers.results,
-    links: links.results,
-    submissions: subs.results.map(s => ({ ...s, provider: s.provider_name ? { name: s.provider_name } : null })),
+    credentials: defs.types.map(t => ({
+      id: t.id, key: t.key, name: t.name, description: t.description, prerequisite_id: t.prerequisite_id,
+      status: status[t.id]?.status || 'none', slug: status[t.id]?.slug || null, earned_at: status[t.id]?.earned_at || null,
+      progress: results[t.id],
+    })),
+    courses,
+    designations: designations.map(d => ({ ...d, covers: defs.coverage.filter(c => c.designation_id === d.id).map(c => c.course_id) })),
+    submissions: subs,
   });
 }
 
@@ -50,21 +59,19 @@ export async function upload(req, env, ctx, user) {
   if (user.upload_blocked) return fail('uploads_paused', 'Uploads are paused on your account. Contact HETMA for details.');
   if (meta.attested !== true) return fail('attestation_required', 'Tick the statement to confirm the certificate is genuine.');
   const db = env.DB;
-  const areaId = str(meta.area_id), providerId = meta.provider_id ? str(meta.provider_id) : null;
-  let other = str(meta.provider_other).trim() || null;
-  if (!isUuid(areaId) || !(await db.prepare('select 1 from competency_areas where id = ? and is_active = 1').bind(areaId).first())) {
-    return fail('unknown_area', 'That competency area isn’t available.');
+  const courseId = meta.course_id ? str(meta.course_id) : null, designationId = meta.designation_id ? str(meta.designation_id) : null;
+  if (Boolean(courseId) === Boolean(designationId)) return fail('bad_request', 'Choose the course or AVIXA credential this certificate is for.');
+  if (courseId && (!isUuid(courseId) || !(await db.prepare('select 1 from courses where id = ? and is_active = 1').bind(courseId).first()))) {
+    return fail('unknown_course', 'That course isn’t available.');
   }
-  if (providerId) {
-    if (!isUuid(providerId) || !(await db.prepare('select 1 from providers where id = ? and is_active = 1').bind(providerId).first())) {
-      return fail('unknown_provider', 'Pick a provider from the list, or choose Other.');
-    }
-    other = null;
-  } else if (!other || other.length > 120) return fail('provider_required', 'Enter the training provider’s name.');
+  if (designationId && (!isUuid(designationId) || !(await db.prepare('select 1 from designations where id = ?').bind(designationId).first()))) {
+    return fail('unknown_designation', 'That AVIXA credential isn’t available.');
+  }
   const completion = str(meta.completion_date), expires = meta.expires_on ? str(meta.expires_on) : null;
   const tomorrow = new Date(Date.now() + 864e5).toISOString().slice(0, 10);
   if (!isDate(completion) || completion > tomorrow || completion < '1990-01-01') return fail('bad_completion_date', 'Enter the date you completed the training.');
   if (expires !== null && (!isDate(expires) || expires < completion)) return fail('bad_expiry', 'The expiration date can’t be before the completion date.');
+  if (designationId && (!expires || expires < today())) return fail('bad_expiry', 'Enter the date your AVIXA credential expires. Expired credentials don’t count.');
   const fileType = str(meta.file_type), fileName = str(meta.file_name).trim().slice(0, 200);
   const type = TYPES[fileType];
   if (!type || !fileName) return fail('bad_file', 'Upload a PDF, PNG or JPG file.');
@@ -85,9 +92,9 @@ export async function upload(req, env, ctx, user) {
   const id = uuid();
   const t = now();
   try {
-    await db.prepare(`insert into submissions (id, user_id, area_id, provider_id, provider_other, completion_date, expires_on,
-                        file_key, file_name, file_type, file_size, attested_at, submitted_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(id, user.id, areaId, providerId, other, completion, expires, key, fileName, fileType, stored?.size || size, t, t).run();
+    await db.prepare(`insert into submissions (id, user_id, course_id, designation_id, completion_date, expires_on,
+                        file_key, file_name, file_type, file_size, attested_at, submitted_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(id, user.id, courseId, designationId, completion, expires, key, fileName, fileType, stored?.size || size, t, t).run();
   } catch (e) {
     await env.FILES.delete(key);
     throw e;
@@ -95,7 +102,7 @@ export async function upload(req, env, ctx, user) {
   const r = await recomputeOne(env, user.id);
   const badge = r.changed ? await syncBadge(env, user.id) : null;
   // Members only learn whether the badge update worked; details go to the audit log.
-  return json({ ok: true, submission_id: id, credential_status: r.status, credential_changed: r.changed, badge: badge && { ok: badge.ok } });
+  return json({ ok: true, submission_id: id, earned: r.earned, ended: r.ended, badge: badge && { ok: badge.ok } });
 }
 
 /** GET /api/files/:id — the certificate, for its owner and HETMA staff only. */

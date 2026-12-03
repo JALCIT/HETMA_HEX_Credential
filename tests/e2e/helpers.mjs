@@ -9,10 +9,10 @@ export async function signInAs(page, memberId) {
 }
 /** A small but valid-looking PDF (checked by its first bytes in the app). */
 export const pdf = name => ({ name, mimeType: 'application/pdf', buffer: Buffer.from(`%PDF-1.4\n% ${name}\n${'0'.repeat(200)}\n%%EOF\n`) });
-/** The member's row for an area, found by its name. */
-export const areaRow = (page, name) => page.locator('li.area', { has: page.locator('.area-name', { hasText: name }) });
-export async function uploadArea(page, name, file = pdf('certificate.pdf')) {
-  await areaRow(page, name).getByRole('button', { name: /Upload/ }).click();
+/** The member's row for a course inside one credential's section (basic, networking, audio). */
+export const courseRow = (page, cred, name) => page.locator(`#cred-${cred} li.row-item`, { has: page.locator('.row-name', { hasText: name }) });
+export async function uploadCourse(page, cred, name, file = pdf('certificate.pdf')) {
+  await courseRow(page, cred, name).getByRole('button', { name: /Upload/ }).click();
   const dialog = page.getByRole('dialog');
   await dialog.locator('#up-file').setInputFiles(file);
   await expect(dialog.getByRole('button', { name: 'Submit' })).toBeDisabled();
@@ -20,6 +20,7 @@ export async function uploadArea(page, name, file = pdf('certificate.pdf')) {
   await dialog.getByRole('button', { name: 'Submit' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 }
+export const BASIC_BADGE = 25410134;
 export async function noHorizontalOverflow(page) {
   const [sw, w] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
   expect(sw).toBeLessThanOrEqual(w + 1);
