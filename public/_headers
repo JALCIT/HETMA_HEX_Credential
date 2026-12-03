@@ -15,3 +15,7 @@
 
 /index.html
   Cache-Control: no-cache
+
+# Badge artwork is public; other sites (e.g. the HETMA community on Mighty) may load it.
+/assets/badges/*
+  Access-Control-Allow-Origin: *
