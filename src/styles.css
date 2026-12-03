@@ -260,3 +260,4 @@ table.data { width: 100%; border-collapse: collapse; font-size: 15px; }
 .badge-sm { width: 44px; height: 44px; object-fit: contain; flex: none; }
 .badge-sm.dim { filter: grayscale(1); opacity: .45; }
 .type-name { display: flex; align-items: center; gap: 10px; }
+.avixa-name { display: inline-flex; align-items: center; gap: 10px; }

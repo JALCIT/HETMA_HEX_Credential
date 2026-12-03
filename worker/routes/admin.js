@@ -107,22 +107,29 @@ export async function restoreUpload(req, env, ctx, user, { id }) {
 export async function listMembers(req, env, ctx, user) {
   const p = new URL(req.url).searchParams;
   const db = env.DB;
-  const [rows, types] = await db.batch([
+  const [rows, types, designations] = await db.batch([
     db.prepare(`select u.id as user_id, u.full_name, u.mighty_member_id, u.membership_tier, u.tier_checked_at, u.upload_blocked, u.blocked_reason,
                        u.last_sign_in_at, sr.role as staff_role,
                        (select json_group_array(json_object('credential_type_id', mc.credential_type_id, 'status', mc.status, 'slug', mc.slug, 'earned_at', mc.earned_at,
                                  'badge_desired', mc.badge_desired, 'badge_awarded', mc.badge_awarded, 'badge_error', mc.badge_error))
                           from member_credentials mc where mc.user_id = u.id) as credentials,
+                       (select json_group_array(json_object('designation_id', md.designation_id, 'badge_desired', md.badge_desired, 'badge_awarded', md.badge_awarded, 'badge_error', md.badge_error))
+                          from member_designations md where md.user_id = u.id) as avixa,
                        (select count(*) from submissions s where s.user_id = u.id) as uploads_total,
                        count(*) over () as total_count
                   from users u left join staff_roles sr on sr.user_id = u.id
                  where lower(u.full_name) like ?1 escape '\\' or u.mighty_member_id like ?1 escape '\\'
                  order by u.last_sign_in_at desc, u.created_at desc limit ?2`).bind(like(p.get('search')), limitOf(p.get('limit'))),
     db.prepare('select id, key, name, badge_id from credential_types order by sort_order, name'),
+    db.prepare('select id, code, badge_id from designations order by sort_order'),
   ]);
   return json({
-    ok: true, types: types.results,
-    rows: rows.results.map(r => ({ ...bools(r, ['upload_blocked']), credentials: JSON.parse(r.credentials || '[]').map(c => bools(c, ['badge_desired', 'badge_awarded'])) })),
+    ok: true, types: types.results, designations: designations.results,
+    rows: rows.results.map(r => ({
+      ...bools(r, ['upload_blocked']),
+      credentials: JSON.parse(r.credentials || '[]').map(c => bools(c, ['badge_desired', 'badge_awarded'])),
+      avixa: JSON.parse(r.avixa || '[]').map(c => bools(c, ['badge_desired', 'badge_awarded'])),
+    })),
   });
 }
 
@@ -177,19 +184,20 @@ export async function setRole(req, env, ctx, user, { id }) {
 /** GET /api/admin/program — everything, including hidden courses. */
 export async function getProgram(req, env) {
   const db = env.DB;
-  const [types, courses, providers, links, alts, designations, coverage, used] = await db.batch([
-    db.prepare('select id, key, name, description, sort_order, electives_required, prerequisite_id, badge_id from credential_types order by sort_order, name'),
+  const [types, courses, providers, links, alts, designations, coverage, used, grants] = await db.batch([
+    db.prepare('select id, key, name, description, sort_order, electives_required, electives_hours, prerequisite_id, badge_id from credential_types order by sort_order, name'),
     db.prepare('select id, provider_id, name, url, hours, notes, is_active from courses order by name collate nocase'),
     db.prepare('select id, name, website_url from providers order by name collate nocase'),
     db.prepare('select credential_type_id, course_id, role, label, sort_order from credential_courses order by sort_order'),
     db.prepare('select credential_type_id, course_id, alt_course_id from core_alternatives'),
-    db.prepare('select id, code, name from designations order by sort_order'),
+    db.prepare('select id, code, name, badge_id from designations order by sort_order'),
     db.prepare('select designation_id, course_id from designation_courses'),
     db.prepare('select course_id, count(*) as n from submissions where course_id is not null group by course_id'),
+    db.prepare('select designation_id, credential_type_id from designation_grants'),
   ]);
   return json({
     ok: true, types: types.results, courses: courses.results.map(c => bools(c, ['is_active'])), providers: providers.results,
-    links: links.results, alternatives: alts.results, designations: designations.results, coverage: coverage.results,
+    links: links.results, alternatives: alts.results, designations: designations.results, coverage: coverage.results, grants: grants.results,
     uploads: Object.fromEntries(used.results.map(u => [u.course_id, u.n])),
   });
 }
@@ -198,26 +206,28 @@ export async function getProgram(req, env) {
 async function recheckEveryone(env) {
   const r = await recompute(env);
   const changed = r.users.length;
-  const sync = changed ? await syncPendingBadges(env, 1) : { synced: 0, failed: 0 }; // one now keeps this request under D1's 50 queries; the scheduled job does the rest
+  const sync = changed ? await syncPendingBadges(env, 1, 15) : { synced: 0, failed: 0 }; // one now keeps this request under D1's 50 queries; the scheduled job does the rest
   return { changed, badges_updated: sync.synced - sync.failed, badges_waiting: Math.max(changed - sync.synced, 0) + sync.failed };
 }
 
 const loadType = (env, id) => (isUuid(id) ? env.DB.prepare('select * from credential_types where id = ?').bind(id).first() : null);
 const loadCourse = (env, id) => (isUuid(id) ? env.DB.prepare('select * from courses where id = ?').bind(id).first() : null);
 
-/** PUT /api/admin/credential-types/:id { name, description, electives_required, prerequisite_id, badge_id } */
+/** PUT /api/admin/credential-types/:id { name, description, electives_required, electives_hours, prerequisite_id, badge_id } */
 export async function updateType(req, env, ctx, user, { id }) {
   const before = await loadType(env, id);
   if (!before) return fail('not_found', 'That credential no longer exists.');
   const body = await readJson(req);
   const name = str(body.name).trim();
   const description = str(body.description).trim() || null;
-  const electives = Number(body.electives_required);
+  const electives = Number(body.electives_required ?? 0);
+  const hours = body.electives_hours === null || body.electives_hours === '' || body.electives_hours === undefined ? null : Number(body.electives_hours);
   const prereq = body.prerequisite_id ? str(body.prerequisite_id) : null;
   const badge = body.badge_id === null || body.badge_id === '' || body.badge_id === undefined ? null : String(body.badge_id).trim();
   if (!name || name.length > 80) return fail('invalid', 'Enter a name (up to 80 characters).');
   if (description && description.length > 1000) return fail('invalid', 'Keep the description under 1,000 characters.');
-  if (!Number.isInteger(electives) || electives < 0 || electives > 50) return fail('invalid', 'Electives needed must be a whole number from 0 to 50.');
+  if (!Number.isInteger(electives) || electives < 0 || electives > 50) return fail('invalid', 'Elective courses needed must be a whole number from 0 to 50.');
+  if (hours !== null && (!Number.isFinite(hours) || hours < 0 || hours > 500)) return fail('invalid', 'Elective hours needed must be a number from 0 to 500 (or blank).');
   if (badge !== null && !/^[1-9][0-9]{0,17}$/.test(badge)) return fail('invalid', 'The Mighty badge ID is a number (find it in Mighty → Admin → Badges).');
   if (badge !== before.badge_id && user.role !== 'super_admin') return forbidden('Only super admins can change the Mighty badge.');
   if (prereq) {
@@ -226,18 +236,18 @@ export async function updateType(req, env, ctx, user, { id }) {
     if (!(prereq in byId) || prereq === id) return fail('invalid', 'Pick another credential as the prerequisite.');
     for (let cur = prereq, n = 0; cur; cur = byId[cur], n++) if (cur === id || n > 20) return fail('invalid', 'That would make the credentials require each other.');
   }
-  const values = { name, description, electives_required: electives, prerequisite_id: prereq, badge_id: badge };
+  const values = { name, description, electives_required: electives, electives_hours: hours, prerequisite_id: prereq, badge_id: badge };
   const changes = diff(before, values, Object.keys(values));
   if (!Object.keys(changes).length) return json({ ok: true, recheck: null });
   const stmts = [
-    env.DB.prepare('update credential_types set name = ?, description = ?, electives_required = ?, prerequisite_id = ?, badge_id = ?, updated_at = ? where id = ?')
-      .bind(name, description, electives, prereq, badge, now(), id),
+    env.DB.prepare('update credential_types set name = ?, description = ?, electives_required = ?, electives_hours = ?, prerequisite_id = ?, badge_id = ?, updated_at = ? where id = ?')
+      .bind(name, description, electives, hours, prereq, badge, now(), id),
     auditStmt(env.DB, { actor: user.id, action: 'update_credential_types', targetType: 'credential_types', targetId: id, details: { name, ...changes } }),
   ];
   // New badge: members who hold this credential get it at the next sync.
   if ('badge_id' in changes) stmts.push(env.DB.prepare('update member_credentials set badge_awarded = 0, badge_error = null where credential_type_id = ?').bind(id));
   await env.DB.batch(stmts);
-  const affects = 'electives_required' in changes || 'prerequisite_id' in changes || 'badge_id' in changes;
+  const affects = 'electives_required' in changes || 'electives_hours' in changes || 'prerequisite_id' in changes || 'badge_id' in changes;
   return json({ ok: true, recheck: affects ? await recheckEveryone(env) : null });
 }
 
@@ -371,6 +381,39 @@ export async function updateCourse(req, env, ctx, user, { id }) {
   if (!stmts.length && !extra.length) return json({ ok: true, id, recheck: null });
   try { await env.DB.batch([...stmts, ...extra]); } catch (e) { const d = dupCourse(e); if (d) return d; throw e; }
   return json({ ok: true, id, recheck: extra.length || 'is_active' in changes ? await recheckEveryone(env) : null });
+}
+
+/** PUT /api/admin/designations/:id { grants: [credential type ids], badge_id } — what an AVIXA credential meets entirely, and its Mighty badge. */
+export async function updateDesignation(req, env, ctx, user, { id }) {
+  const db = env.DB;
+  const d = isUuid(id) ? await db.prepare('select * from designations where id = ?').bind(id).first() : null;
+  if (!d) return fail('not_found', 'That AVIXA credential no longer exists.');
+  const body = await readJson(req);
+  const stmts = [];
+  if (Array.isArray(body.grants)) {
+    const types = new Set((await db.prepare('select id from credential_types').all()).results.map(t => t.id));
+    const want = new Set(body.grants.filter(t => types.has(t)));
+    const have = new Set((await db.prepare('select credential_type_id from designation_grants where designation_id = ?').bind(id).all()).results.map(r => r.credential_type_id));
+    const add = [...want].filter(t => !have.has(t)), remove = [...have].filter(t => !want.has(t));
+    if (add.length || remove.length) {
+      stmts.push(db.prepare('insert or ignore into designation_grants (designation_id, credential_type_id) select ?1, value from json_each(?2)').bind(id, JSON.stringify(add)));
+      stmts.push(db.prepare('delete from designation_grants where designation_id = ?1 and credential_type_id in (select value from json_each(?2))').bind(id, JSON.stringify(remove)));
+      stmts.push(auditStmt(db, { actor: user.id, action: 'set_avixa_grants', targetType: 'designation_grants', targetId: id, details: { code: d.code, added: add, removed: remove } }));
+    }
+  }
+  if ('badge_id' in body) {
+    const badge = body.badge_id === null || body.badge_id === '' ? null : String(body.badge_id).trim();
+    if (badge !== null && !/^[1-9][0-9]{0,17}$/.test(badge)) return fail('invalid', 'The Mighty badge ID is a number (find it in Mighty → Admin → Badges).');
+    if (badge !== d.badge_id) {
+      if (user.role !== 'super_admin') return forbidden('Only super admins can change the Mighty badge.');
+      stmts.push(db.prepare('update designations set badge_id = ? where id = ?').bind(badge, id));
+      stmts.push(db.prepare('update member_designations set badge_awarded = 0, badge_error = null where designation_id = ?').bind(id)); // new badge goes on at the next sync
+      stmts.push(auditStmt(db, { actor: user.id, action: 'update_designations', targetType: 'designations', targetId: id, details: { code: d.code, badge_id: { from: d.badge_id, to: badge } } }));
+    }
+  }
+  if (!stmts.length) return json({ ok: true, recheck: null });
+  await db.batch(stmts);
+  return json({ ok: true, recheck: await recheckEveryone(env) });
 }
 
 /** PUT /api/admin/courses/:id/coverage { designation_ids } — which AVIXA credentials cover this course. */

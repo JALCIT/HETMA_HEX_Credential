@@ -4,7 +4,7 @@ import { admin, fileUrl } from '../api.js';
 import { shell, go } from '../shell.js';
 import { esc, icon, toast, openModal, closeModal, busy, safeUrl } from '../lib/dom.js';
 import { openFile } from '../lib/open.js';
-import { fmtDate, badgeSrc } from '../lib/credential.js';
+import { fmtDate, badgeSrc, avixaBadgeSrc } from '../lib/credential.js';
 
 const TABS = [
   ['uploads', 'Uploads'], ['members', 'Members'], ['credentials', 'Credentials'], ['courses', 'Courses & providers'], ['team', 'Team'], ['audit', 'Audit log'],
@@ -140,15 +140,17 @@ const typeName = k => names[k] || `HEx ${k.charAt(0).toUpperCase()}${k.slice(1)}
 
 // ---------------------------------------------------------------- members
 async function members(body) {
-  const { rows, types } = await admin.members({ search: state.memberSearch });
+  const { rows, types, designations = [] } = await admin.members({ search: state.memberSearch });
   types.forEach(t => { names[t.key] = t.name; });
   const total = rows[0]?.total_count || 0;
   const credCell = r => types.map(t => {
     const c = r.credentials.find(x => x.credential_type_id === t.id);
     if (!c || c.status === 'none') return '';
     return c.status === 'active' ? `<a href="#/c/${esc(c.slug)}">${pill('verified', t.name)}</a>` : pill('expired', `${t.name}: ended`);
-  }).filter(Boolean).join(' ') || '<span class="fine">None yet</span>';
-  const withBadge = r => r.credentials.filter(c => types.find(t => t.id === c.credential_type_id)?.badge_id);
+  }).concat((r.avixa || []).filter(a => a.badge_desired).map(a => pill('uploaded', `AVIXA ${designations.find(d => d.id === a.designation_id)?.code || ''}`)))
+    .filter(Boolean).join(' ') || '<span class="fine">None yet</span>';
+  const withBadge = r => [...r.credentials.filter(c => types.find(t => t.id === c.credential_type_id)?.badge_id),
+    ...(r.avixa || []).filter(a => designations.find(d => d.id === a.designation_id)?.badge_id)];
   const badge = r => {
     const list = withBadge(r);
     if (!r.mighty_member_id) return '<span class="fine">No Mighty link</span>';
@@ -247,10 +249,12 @@ async function credentials(body) {
   const ix = indexProgram(p);
   const isSuper = me.role === 'super_admin';
   body.innerHTML = `
-    <p class="fine">Each credential needs every <b>core</b> course plus the set number of <b>electives</b>. Use <b>Move</b> to switch a course between core and elective or take it out. A core course can list other courses <b>accepted instead</b>. Click a course’s <b>AVIXA</b> cell to choose which AVIXA credentials cover it (this applies everywhere the course is used). After any change, everyone’s credentials are re-checked and Mighty badges are updated. Every change is in the audit log.</p>
+    ${avixaCard(p, ix, isSuper)}
+    <p class="fine">Each credential needs every <b>core</b> course plus its <b>elective hours</b> (or a set number of elective courses). Use <b>Move</b> to switch a course between core and elective or take it out. A core course can list other courses <b>accepted instead</b>. Click a course’s <b>AVIXA</b> cell to choose which AVIXA credentials cover it (this applies everywhere the course is used). After any change, everyone’s credentials are re-checked and Mighty badges are updated. Every change is in the audit log.</p>
     ${p.types.map(t => typeCard(t, p, ix, isSuper)).join('')}`;
   const reload = () => credentials(body);
   wireCoverage(body, p, ix, reload);
+  body.querySelectorAll('[data-edit-desig]').forEach(b => b.addEventListener('click', () => editDesignation(p, p.designations.find(d => d.id === b.dataset.editDesig), reload)));
   body.querySelectorAll('[data-edit-type]').forEach(b => b.addEventListener('click', () => editType(p.types.find(t => t.id === b.dataset.editType), p.types, reload)));
   body.querySelectorAll('select[data-move]').forEach(sel => sel.addEventListener('change', async () => {
     const [typeId, courseId] = sel.dataset.move.split('|');
@@ -281,17 +285,23 @@ function typeCard(t, p, ix, isSuper) {
   const links = p.links.filter(l => l.credential_type_id === t.id && ix.course[l.course_id]);
   const core = links.filter(l => l.role === 'core'), electives = links.filter(l => l.role === 'elective');
   const activeElectives = electives.filter(l => ix.course[l.course_id].is_active).length;
+  const poolHours = electives.filter(l => ix.course[l.course_id].is_active).reduce((n, l) => n + (Number(ix.course[l.course_id].hours) || 0), 0);
+  const noHours = electives.filter(l => ix.course[l.course_id].is_active && !ix.course[l.course_id].hours).length;
+  const need = [t.electives_hours ? `<b>${hrs(t.electives_hours)}</b> of electives` : '', t.electives_required ? `<b>${t.electives_required}</b> of ${activeElectives} elective courses` : ''].filter(Boolean).join(' and ') || 'no electives';
+  const meets = p.grants.filter(g => g.credential_type_id === t.id).map(g => ix.desig[g.designation_id]?.code).filter(Boolean);
   const prereq = p.types.find(x => x.id === t.prerequisite_id);
   const inThis = new Set(links.map(l => l.course_id));
   const addable = p.courses.filter(c => c.is_active && !inThis.has(c.id));
   const moveSel = l => `<select data-move="${esc(t.id)}|${esc(l.course_id)}" aria-label="Move ${esc(ix.course[l.course_id].name)}">
       <option value="core" ${l.role === 'core' ? 'selected' : ''}>Core</option><option value="elective" ${l.role === 'elective' ? 'selected' : ''}>Elective</option><option value="">Remove</option></select>`;
-  const nameCell = l => { const c = ix.course[l.course_id]; return `<b>${esc(c.name)}</b>${c.is_active ? '' : ' <span class="chip s-none">Hidden</span>'}<div class="fine">${esc(ix.provider[c.provider_id]?.name || '')}${c.hours ? ` · ${hrs(c.hours)}` : ''}</div>`; };
+  const nameCell = l => { const c = ix.course[l.course_id]; return `<b>${esc(c.name)}</b>${c.is_active ? '' : ' <span class="chip s-none">Hidden</span>'}<div class="fine">${esc(ix.provider[c.provider_id]?.name || '')}${c.hours ? ` · ${hrs(c.hours)}` : l.role === 'elective' ? ' · <span class="chip s-expired">No hours set</span>' : ''}</div>`; };
   return `<section class="card type-card">
     <div class="type-head"><div><h2 class="block-title type-name">${badgeSrc(t.key) ? `<img class="badge-sm" src="${esc(badgeSrc(t.key))}" alt="" width="44" height="44">` : ''}${esc(t.name)}</h2><p class="fine">${esc(t.description || '')}</p>
-      <p class="fine"><b>${core.length}</b> core · <b>${t.electives_required}</b> of ${activeElectives} electives needed${prereq ? ` · requires <b>${esc(prereq.name)}</b>` : ''} · Mighty badge ${t.badge_id ? `<span class="mono">${esc(t.badge_id)}</span>` : '<b>not set</b>'}</p></div>
+      <p class="fine"><b>${core.length}</b> core · ${need} needed${meets.length ? ` · or a current AVIXA <b>${esc(meets.join(' / '))}</b>` : ''}${prereq ? ` · requires <b>${esc(prereq.name)}</b>` : ''} · Mighty badge ${t.badge_id ? `<span class="mono">${esc(t.badge_id)}</span>` : '<b>not set</b>'}</p></div>
       <button class="btn small" type="button" data-edit-type="${esc(t.id)}">${icon('edit')}Edit</button></div>
-    ${activeElectives < t.electives_required ? `<div class="notice warn">${icon('info')}<span>Only ${activeElectives} electives are available but ${t.electives_required} are needed, so no one can earn ${esc(t.name)}. Add electives or lower the number needed.</span></div>` : ''}
+    ${activeElectives < t.electives_required ? `<div class="notice warn">${icon('info')}<span>Only ${activeElectives} electives are available but ${t.electives_required} are needed, so no one can earn ${esc(t.name)} through courses. Add electives or lower the number needed.</span></div>` : ''}
+    ${t.electives_hours && poolHours < t.electives_hours ? `<div class="notice warn">${icon('info')}<span>The electives with hours set add up to ${hrs(poolHours)}, less than the ${hrs(t.electives_hours)} needed, so no one can earn ${esc(t.name)} through courses. Set hours on more electives (Courses tab) or lower the hours needed.</span></div>` : ''}
+    ${t.electives_hours && noHours ? `<div class="notice">${icon('info')}<span>${noHours} elective${noHours === 1 ? ' has' : 's have'} no hours set, so ${noHours === 1 ? 'it doesn’t' : 'they don’t'} add elective hours yet. Set hours on the Courses tab.</span></div>` : ''}
     ${!t.badge_id ? `<div class="notice">${icon('info')}<span>No Mighty badge yet. Create a badge in Mighty, then ${isSuper ? 'add its ID with Edit' : 'ask a super admin to add its ID'}.</span></div>` : ''}
     <h3 class="sub">Core courses</h3>
     <div class="table-wrap"><table class="data"><thead><tr><th>Course</th><th>Also accepted instead</th><th>AVIXA</th><th>Move</th></tr></thead><tbody>
@@ -311,6 +321,48 @@ function typeCard(t, p, ix, isSuper) {
   </section>`;
 }
 
+function avixaCard(p, ix, isSuper) {
+  return `<section class="card type-card">
+    <div class="type-head"><div><h2 class="block-title">AVIXA credentials</h2>
+      <p class="fine">A member who uploads current proof of an AVIXA credential gets every HEx credential it <b>meets</b> (prerequisites still apply) and its Mighty badge while the proof is current. Per-course coverage is the AVIXA column below.</p></div></div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>AVIXA credential</th><th>Meets all of</th><th>Mighty badge</th><th></th></tr></thead><tbody>
+      ${p.designations.map(d => {
+        const meets = p.grants.filter(g => g.designation_id === d.id).map(g => p.types.find(t => t.id === g.credential_type_id)?.name).filter(Boolean);
+        return `<tr><td><span class="avixa-name">${avixaBadgeSrc(d.code) ? `<img class="badge-sm" src="${esc(avixaBadgeSrc(d.code))}" alt="" width="36" height="36">` : ''}<span><b>${esc(d.code)}</b><div class="fine">${esc(d.name)}</div></span></span></td>
+          <td>${meets.length ? meets.map(n => pill('verified', n)).join(' ') : '<span class="fine">—</span>'}</td>
+          <td>${d.badge_id ? `<span class="mono">${esc(d.badge_id)}</span>` : '<span class="fine">Not set</span>'}</td>
+          <td><button class="btn small" type="button" data-edit-desig="${esc(d.id)}">${icon('edit')}Edit</button></td></tr>`;
+      }).join('')}
+    </tbody></table></div>
+  </section>`;
+}
+
+function editDesignation(p, d, after) {
+  const isSuper = me.role === 'super_admin';
+  const grants = new Set(p.grants.filter(g => g.designation_id === d.id).map(g => g.credential_type_id));
+  const m = openModal(`AVIXA ${d.code}`, d.name, `
+    <form id="dg-form" class="form" novalidate>
+      <fieldset><legend>Meets every requirement of</legend><div class="checks one-col">
+        ${p.types.map(t => `<label class="check"><input type="checkbox" name="grant" value="${esc(t.id)}" ${grants.has(t.id) ? 'checked' : ''}> ${esc(t.name)}</label>`).join('')}
+      </div><p class="fine">A member with current ${esc(d.code)} proof earns the ticked credentials without courses (once they have any prerequisite).</p></fieldset>
+      <label for="dg-badge">Mighty badge ID</label><input id="dg-badge" name="badge" inputmode="numeric" value="${esc(d.badge_id || '')}" ${isSuper ? '' : 'disabled'} placeholder="e.g. 25900001">
+      <p class="fine">${isSuper ? 'Members with current proof get this badge on their community profile; it’s removed if the proof is revoked or expires.' : 'Only super admins can change the badge.'}</p>
+      <p class="form-error" id="dg-error" hidden></p>
+      <div class="actions"><button type="button" class="btn ghost" data-cancel>Cancel</button><button type="submit" class="btn primary">Save</button></div>
+    </form>`);
+  const form = m.querySelector('#dg-form');
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    busy(form.querySelector('button[type=submit]'), async () => {
+      const values = { grants: [...form.querySelectorAll('input[name=grant]:checked')].map(i => i.value) };
+      if (isSuper) values.badge_id = form.badge.value.trim() || null;
+      const r = await admin.updateDesignation(d.id, values).catch(err => ({ ok: false, message: err.message }));
+      if (!r.ok) { const el = form.querySelector('#dg-error'); el.textContent = r.message; el.hidden = false; return; }
+      closeModal(); toast('Saved.' + recheckNote(r.recheck)); after();
+    });
+  });
+}
+
 function editType(t, types, after) {
   const isSuper = me.role === 'super_admin';
   const m = openModal(`Edit ${t.name}`, '', `
@@ -318,7 +370,11 @@ function editType(t, types, after) {
       <label for="ty-name">Name</label><input id="ty-name" name="name" maxlength="80" required value="${esc(t.name)}">
       <label for="ty-desc">Description (shown to members and on credential pages)</label><textarea id="ty-desc" name="description" maxlength="1000">${esc(t.description || '')}</textarea>
       <div class="row2">
-        <div><label for="ty-el">Electives needed</label><input id="ty-el" name="electives" type="number" min="0" max="50" value="${esc(t.electives_required)}"></div>
+        <div><label for="ty-hours">Elective hours needed</label><input id="ty-hours" name="hours" type="number" min="0" max="500" step="0.25" value="${esc(t.electives_hours ?? '')}"></div>
+        <div><label for="ty-el">Elective courses needed</label><input id="ty-el" name="electives" type="number" min="0" max="50" value="${esc(t.electives_required)}"></div>
+      </div>
+      <p class="fine">Members need both: at least the hours and at least the number of courses. Use 0 courses to go by hours only, or leave hours blank to go by courses only.</p>
+      <div class="row2">
         <div><label for="ty-pre">Requires first</label><select id="ty-pre" name="prereq"><option value="">Nothing</option>${types.filter(x => x.id !== t.id).map(x => `<option value="${esc(x.id)}" ${x.id === t.prerequisite_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
       </div>
       <label for="ty-badge">Mighty badge ID</label><input id="ty-badge" name="badge" inputmode="numeric" value="${esc(t.badge_id || '')}" ${isSuper ? '' : 'disabled'} placeholder="e.g. 25410134">
@@ -332,7 +388,7 @@ function editType(t, types, after) {
     e.preventDefault();
     busy(form.querySelector('button[type=submit]'), async () => {
       try {
-        const r = await admin.updateType(t.id, { name: form.name.value.trim(), description: form.description.value.trim() || null, electives_required: Number(form.electives.value), prerequisite_id: form.prereq.value || null, badge_id: isSuper ? form.badge.value.trim() || null : t.badge_id });
+        const r = await admin.updateType(t.id, { name: form.name.value.trim(), description: form.description.value.trim() || null, electives_required: Number(form.electives.value), electives_hours: form.hours.value === '' ? null : Number(form.hours.value), prerequisite_id: form.prereq.value || null, badge_id: isSuper ? form.badge.value.trim() || null : t.badge_id });
         if (!r.ok) return showErr(r.message);
         closeModal(); toast('Saved.' + recheckNote(r.recheck)); after();
       } catch (err) { showErr(err.message); }
@@ -544,6 +600,7 @@ const ACTION = {
   update_credential_types: 'Edited a credential', set_course_role: 'Moved a course', set_alternatives: 'Changed courses accepted instead',
   insert_courses: 'Added a course', update_courses: 'Edited a course', delete_courses: 'Deleted a course',
   add_coverage: 'AVIXA coverage added', remove_coverage: 'AVIXA coverage removed',
+  set_avixa_grants: 'Changed what an AVIXA credential meets', update_designations: 'Changed an AVIXA badge',
   insert_providers: 'Added a provider', update_providers: 'Edited a provider', delete_providers: 'Deleted a provider',
 };
 async function audit(body) {
@@ -553,13 +610,16 @@ async function audit(body) {
   const courseName = id => ix?.course[id]?.name || 'a course';
   const desigCode = id => ix?.desig[id]?.code || 'AVIXA';
   const who = (id, name) => !id ? 'System' : esc(name || 'Unknown');
-  const FIELD = { name: 'name', description: 'description', electives_required: 'electives needed', prerequisite_id: 'prerequisite', badge_id: 'Mighty badge',
+  const FIELD = { name: 'name', description: 'description', electives_required: 'elective courses needed', electives_hours: 'elective hours needed', prerequisite_id: 'prerequisite', badge_id: 'Mighty badge',
     provider_id: 'provider', url: 'link', hours: 'hours', notes: 'notes', is_active: 'active', website_url: 'website' };
   const changed = d => Object.keys(d || {}).filter(k => k !== 'name').map(k => FIELD[k] || k).join(', ');
   const detail = r => {
     const d = r.details || {};
     switch (r.action) {
-      case 'credential_earned': case 'credential_ended': case 'badge_added': case 'badge_removed': return esc(typeName(d.credential || ''));
+      case 'credential_earned': case 'credential_ended': case 'badge_added': case 'badge_removed':
+        return esc(String(d.credential || '').startsWith('avixa:') ? `AVIXA ${d.credential.slice(6)}` : typeName(d.credential || ''));
+      case 'set_avixa_grants': return esc(`${d.code}: ${[...(d.added || []).map(t => `+${typeById(t)}`), ...(d.removed || []).map(t => `−${typeById(t)}`)].join(', ')}`);
+      case 'update_designations': return esc(`${d.code}: badge ${d.badge_id?.from || 'none'} → ${d.badge_id?.to || 'none'}`);
       case 'badge_sync_failed': return esc(`${d.credential ? `${typeName(d.credential)}: ` : ''}${d.message || ''}`);
       case 'set_course_role': return esc(`${courseName(d.course_id)} in ${typeById(d.credential_type_id)}: ${d.from || 'not used'} → ${d.to || 'removed'}`);
       case 'set_alternatives': return esc(`${courseName(d.course_id)} in ${typeById(d.credential_type_id)}: ${[...(d.added || []).map(c => `+${courseName(c)}`), ...(d.removed || []).map(c => `−${courseName(c)}`)].join(', ')}`);

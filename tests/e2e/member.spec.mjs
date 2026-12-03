@@ -1,12 +1,13 @@
 import { test, expect } from '@playwright/test';
 import { signInAs, uploadCourse, courseRow, noHorizontalOverflow, pdf, MIGHTY, BASIC_BADGE } from './helpers.mjs';
 
-test('a member signs in with Mighty, finishes HEx Basic and earns it', async ({ page }) => {
-  await signInAs(page, 1001); // Jordan Rivera: holds AVIXA CTS; AV Associate and 2 electives to go
+test('a member signs in with Mighty, finishes HEx Basic and gets HEx Networking through their ANP', async ({ page }) => {
+  await signInAs(page, 1001); // Jordan Rivera: holds AVIXA ANP; only AV Associate left for HEx Basic
   await expect(page.getByRole('heading', { name: 'Your HEx credentials' })).toBeVisible();
   await expect(page.getByText('Higher Ed Hub')).toBeVisible();
-  await expect(courseRow(page, 'basic', 'CTS 1: AV Technology')).toContainText('Covered by CTS');
-  await expect(page.locator('a.mini', { hasText: 'HEx Networking' })).toContainText('After HEx Basic');
+  await expect(courseRow(page, 'basic', 'AV Certification Level 1')).toContainText('Covered by ANP');
+  await expect(page.locator('#cred-basic')).toContainText('12 of 12 hours (20 done) needed');
+  await expect(page.locator('a.mini', { hasText: 'HEx Networking' })).toContainText('Met by AVIXA ANP; needs HEx Basic');
   await noHorizontalOverflow(page);
 
   // A file that isn't really a PDF is refused before upload.
@@ -25,9 +26,8 @@ test('a member signs in with Mighty, finishes HEx Basic and earns it', async ({ 
   expect(file.url()).toMatch(/\/api\/files\/[0-9a-f-]{36}$/);
   expect(page.url()).toMatch(/#\/me/);
   await file.close();
-  await uploadCourse(page, 'basic', 'Pro Audio Learning Path – Level 1');
-  await uploadCourse(page, 'basic', 'Math Basics');
   await expect(page.getByRole('heading', { name: 'You’ve earned HEx Basic' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'You’ve earned HEx Networking' })).toBeVisible();
 
   // The Mighty badge was added (mock records it).
   await expect.poll(async () => (await (await fetch(`${MIGHTY}/__mock/state`)).json()).badges['1001']).toEqual([BASIC_BADGE]);

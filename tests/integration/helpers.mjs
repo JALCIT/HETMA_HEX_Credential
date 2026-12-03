@@ -65,17 +65,27 @@ export async function newAdmin(role = 'admin') {
 /** The program: { types: {key: row}, core(key), electives(key), course(name), designation(code) }. */
 export async function program() {
   const types = Object.fromEntries((await sql('select * from credential_types')).map(t => [t.key, t]));
-  const links = await sql('select l.*, c.name from credential_courses l join courses c on c.id = l.course_id where c.is_active = 1 order by l.sort_order');
+  const links = await sql('select l.*, c.name, c.hours from credential_courses l join courses c on c.id = l.course_id where c.is_active = 1 order by l.sort_order');
   const courses = Object.fromEntries((await sql('select id, name from courses')).map(c => [c.name, c.id]));
   const desig = Object.fromEntries((await sql('select id, code from designations')).map(d => [d.code, d.id]));
   const of = (key, role) => links.filter(l => l.credential_type_id === types[key].id && l.role === role).map(l => l.course_id);
-  return { types, core: k => of(k, 'core'), electives: k => of(k, 'elective'), course: n => courses[n], designation: c => desig[c] };
+  const hours = Object.fromEntries(links.map(l => [l.course_id, l.hours]));
+  return { types, core: k => of(k, 'core'), electives: k => of(k, 'elective'), course: n => courses[n], designation: c => desig[c], hours: id => hours[id] || 0 };
 }
 /** Uploads every core course and the electives needed for a credential. Returns the last upload result. */
 export async function complete(client, key, P, { skip = [] } = {}) {
   let last;
   await sql('delete from rate_limit_hits where user_id = ?', [client.id]); // tests upload far faster than people do
-  const electives = P.electives(key).filter(c => !skip.includes(c)).slice(0, P.types[key].electives_required);
+  // Enough electives for the credential: by course count and/or hours (smallest hours first,
+  // so tests don't rely on one huge course).
+  const t = P.types[key], pool = P.electives(key).filter(c => !skip.includes(c) && !P.core(key).includes(c));
+  const electives = [];
+  let h = 0;
+  for (const c of [...pool].sort((a, b) => (P.hours(a) || 999) - (P.hours(b) || 999))) {
+    if (electives.length >= (t.electives_required || 0) && h >= (t.electives_hours || 0)) break;
+    if (t.electives_hours && !P.hours(c) && electives.length >= (t.electives_required || 0)) continue;
+    electives.push(c); h += P.hours(c);
+  }
   for (const c of [...P.core(key), ...electives]) if (!skip.includes(c)) last = (await client.upload(c)).data;
   return last;
 }

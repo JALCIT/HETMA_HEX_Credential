@@ -23,8 +23,9 @@ test('an admin spot-checks, verifies and revokes; the credential and badge follo
   await expect(page.getByText('Marked verified.')).toBeVisible();
 
   // Revoke her AV Associate (a HEx Basic core course): reason required, then HEx Basic ends and the badge comes off.
+  await page.getByRole('button', { name: 'All', exact: true }).click();
   await page.getByPlaceholder('Search member, course or provider').fill('AV Associate');
-  await expect(page.locator('table.data tbody tr').first()).toContainText('AV Associate');
+  await expect(page.locator('table.data tbody tr', { hasNotText: 'AV Associate' })).toHaveCount(0); // search applied
   await page.locator('tr', { hasText: 'Priya Shah' }).first().getByRole('button', { name: 'Review' }).click();
   await page.getByRole('button', { name: 'Revoke', exact: true }).click();
   await expect(page.getByText('Add a reason so the member knows why.')).toBeVisible();
@@ -91,6 +92,7 @@ test('a super admin adds a course with AVIXA coverage, then deletes it and its p
   await page.getByRole('button', { name: 'Delete course' }).click();
   await page.getByRole('button', { name: 'Click again to delete' }).click();
   await expect(page.getByText('Example Room Design 101 was deleted.')).toBeVisible();
+  await expect(page.locator('tr', { hasText: 'Example Room Design 101' })).toHaveCount(0);
   await page.locator('tr', { hasText: 'Example Academy' }).getByRole('button', { name: 'Edit' }).click();
   await page.getByRole('button', { name: 'Delete provider' }).click();
   await page.getByRole('button', { name: 'Click again to delete' }).click();

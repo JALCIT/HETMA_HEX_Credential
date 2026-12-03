@@ -4,7 +4,7 @@ import { loadMe, submitCertificate, fileUrl } from '../api.js';
 import { shell } from '../shell.js';
 import { esc, icon, toast, openModal, closeModal, busy, safeUrl } from '../lib/dom.js';
 import { openFile } from '../lib/open.js';
-import { itemStatus, progressOf, fmtDate, checkFile, today, credentialId, badgeSrc } from '../lib/credential.js';
+import { itemStatus, progressOf, fmtDate, checkFile, today, credentialId, badgeSrc, avixaBadgeSrc } from '../lib/credential.js';
 
 const LABEL = { none: 'Not started', uploaded: 'Uploaded', verified: 'Verified by HETMA', expired: 'Expired', revoked: 'Revoked by HETMA' };
 const TIER = { higher_ed: 'Higher Ed Hub', general: 'General member', none: '' };
@@ -49,18 +49,18 @@ function draw(page, me, params, openKey) {
       <div class="overview-head">
         <p class="eyebrow">${esc(profile?.full_name || 'Your progress')}${tier ? ` · ${esc(tier)}` : ''}</p>
         <h1>Your HEx credentials</h1>
-        <p class="fine">Each credential needs all of its core courses plus a number of electives. One certificate counts toward every credential that uses that course. Uploads count as soon as you submit them; HETMA spot-checks certificates and may revoke any that aren’t genuine.</p>
+        <p class="fine">Each credential needs all of its core courses plus elective hours, or a current AVIXA credential that meets it. One certificate counts toward every credential that uses that course. Uploads count as soon as you submit them; HETMA spot-checks certificates and may revoke any that aren’t genuine.</p>
       </div>
       <div class="minis">${credentials.map(c => { const p = progressOf(c.progress); return `
         <a class="mini" href="#cred-${esc(c.key)}" data-jump="${esc(c.key)}">${badgeSrc(c.key) && c.status === 'active' ? `<img class="badge-img" src="${esc(badgeSrc(c.key))}" alt="${esc(c.name)} badge" width="76" height="76">` : ring(p.done, p.total, 76)}
-          <span><b>${esc(c.name)}</b><span class="fine">${c.status === 'active' ? 'Earned' : !c.progress.prerequisiteMet && c.prerequisite_id ? `After ${esc(typeName[c.prerequisite_id] || 'its prerequisite')}` : `${p.total - p.done} to go`}</span></span></a>`; }).join('')}
+          <span><b>${esc(c.name)}</b><span class="fine">${c.status === 'active' ? 'Earned' : !c.progress.prerequisiteMet && c.prerequisite_id ? (c.progress.granted_by ? `Met by AVIXA ${esc(desig[c.progress.granted_by]?.code || '')}; needs ${esc(typeName[c.prerequisite_id] || 'its prerequisite')}` : `After ${esc(typeName[c.prerequisite_id] || 'its prerequisite')}`) : `${p.total - p.done} to go`}</span></span></a>`; }).join('')}
       </div>
     </section>
 
     <section class="card" aria-labelledby="avixa-title">
       <h2 id="avixa-title" class="block-title">AVIXA credentials</h2>
-      <p class="fine">If you hold a current CTS, CTS-D, CTS-I or ANP, upload your AVIXA certificate with its expiry date. It covers the courses listed, so you don’t need separate certificates for them.</p>
-      <ul class="rows">${me.designations.map(d => designationRow(d, submissions, course, blocked)).join('')}</ul>
+      <p class="fine">If you hold a current CTS, CTS-D, CTS-I or ANP, upload your AVIXA certificate with its expiry date. Each one meets the HEx credential shown (or covers the courses listed), and adds its badge to your community profile while it’s current.</p>
+      <ul class="rows">${me.designations.map(d => designationRow(d, submissions, course, blocked, typeName)).join('')}</ul>
     </section>
 
     ${credentials.map(c => credentialBlock(c, { course, desig, typeName, submissions, blocked, open: c.key === firstOpen })).join('')}`;
@@ -96,14 +96,16 @@ function earnedCard(c) {
   </section>`;
 }
 
-function designationRow(d, submissions, course, blocked) {
+function designationRow(d, submissions, course, blocked, typeName) {
   const { status, submission: s } = itemStatus(d.id, submissions, 'designation_id');
   const covers = d.covers.map(id => course[id]?.name).filter(Boolean);
+  const meets = (d.grants || []).map(id => typeName[id]).filter(Boolean);
+  const what = [meets.length ? `Meets all of ${meets.join(' and ')}` : '', covers.length ? `${meets.length ? 'also covers' : 'Covers'}: ${covers.join(', ')}` : ''].filter(Boolean).join('; ') || 'Doesn’t count toward a HEx credential yet';
   const canUpload = !blocked && ['none', 'revoked', 'expired'].includes(status);
   return `<li class="row-item">
     <div class="row-main">
-      <span class="row-name">${esc(d.code)} <span class="fine">· ${esc(d.name)}</span></span>
-      <span class="meta">${covers.length ? `Covers: ${esc(covers.join(', '))}` : 'Doesn’t cover any courses yet'}${s && status !== 'revoked' ? ` · ${status === 'expired' ? 'expired' : 'expires'} ${fmtDate(s.expires_on)}` : ''}</span>
+      <span class="row-name avixa-name">${avixaBadgeSrc(d.code) ? `<img class="badge-sm ${status === 'uploaded' || status === 'verified' ? '' : 'dim'}" src="${esc(avixaBadgeSrc(d.code))}" alt="" width="40" height="40">` : ''}<span>${esc(d.code)} <span class="fine">· ${esc(d.name)}</span></span></span>
+      <span class="meta">${esc(what)}${s && status !== 'revoked' ? ` · ${status === 'expired' ? 'expired' : 'expires'} ${fmtDate(s.expires_on)}` : ''}</span>
       ${status === 'revoked' && s.revoke_reason ? `<div class="reason"><b>HETMA’s note:</b> ${esc(s.revoke_reason)}</div>` : ''}
     </div>
     <div class="row-actions">
@@ -129,10 +131,12 @@ function credentialBlock(c, ctx) {
   return `<details class="cred-block card" id="cred-${esc(c.key)}" data-key="${esc(c.key)}" ${ctx.open ? 'open' : ''}>
     <summary><span class="cred-title">${badgeSrc(c.key) ? `<img class="badge-sm ${c.status === 'active' ? '' : 'dim'}" src="${esc(badgeSrc(c.key))}" alt="" width="44" height="44">` : ''}<span class="block-title">${esc(c.name)}</span>${status}</span>
       <span class="fine">${esc(c.description || '')}</span></summary>
-    ${locked ? `<div class="notice">${icon('lock')}<span>Earn ${esc(ctx.typeName[c.prerequisite_id] || 'the prerequisite')} first. You can upload these now; they’ll count as soon as you have it.</span></div>` : ''}
+    ${p.granted_by ? `<div class="notice ok">${icon('check')}<span>Your AVIXA ${esc(ctx.desig[p.granted_by]?.code || 'credential')} meets every requirement of ${esc(c.name)}${locked ? `. It will be awarded once you have ${esc(ctx.typeName[c.prerequisite_id] || 'the prerequisite')}` : ''}. The courses below are optional.</span></div>`
+      : locked ? `<div class="notice">${icon('lock')}<span>Earn ${esc(ctx.typeName[c.prerequisite_id] || 'the prerequisite')} first. You can upload these now; they’ll count as soon as you have it.</span></div>` : ''}
+    ${grantNote(c, ctx)}
     <h3 class="sub">Core courses <span class="fine">· ${p.coreMet} of ${p.coreTotal} done, all required</span></h3>
     <ul class="rows">${p.core.map(r => coreRow(r, ctx)).join('') || '<li class="row-item fine">No core courses.</li>'}</ul>
-    <h3 class="sub">Electives <span class="fine">· ${Math.min(p.electivesCounted, p.electivesRequired)} of ${p.electivesRequired} needed${p.electivesCounted > p.electivesRequired ? ` (${p.electivesCounted} done)` : ''}</span></h3>
+    <h3 class="sub">Electives <span class="fine">· ${electiveSummary(p)}</span></h3>
     <ul class="rows">${p.electives.map(e => electiveRow(e, ctx)).join('') || '<li class="row-item fine">No electives.</li>'}</ul>
   </details>`;
 }
@@ -172,6 +176,20 @@ function coreRow(r, ctx) {
     </div></li>`;
 }
 
+// "8 of 12 hours" and/or "2 of 3 courses", whichever the credential needs.
+function electiveSummary(p) {
+  const parts = [];
+  if (p.electivesHoursRequired) parts.push(`${Math.min(p.electivesHours, p.electivesHoursRequired)} of ${p.electivesHoursRequired} hours${p.electivesHours > p.electivesHoursRequired ? ` (${p.electivesHours} done)` : ''}`);
+  if (p.electivesRequired) parts.push(`${Math.min(p.electivesCounted, p.electivesRequired)} of ${p.electivesRequired} courses`);
+  return parts.length ? `${parts.join(' and ')} needed` : 'optional';
+}
+// Which AVIXA credentials meet this whole credential (when the member doesn't have one yet).
+function grantNote(c, ctx) {
+  if (c.progress.granted_by || c.status === 'active') return '';
+  const codes = Object.values(ctx.desig).filter(d => (d.grants || []).includes(c.id)).map(d => d.code);
+  return codes.length ? `<p class="fine">Hold a current AVIXA ${esc(codes.join(', ').replace(/, ([^,]*)$/, ' or $1'))}? Add it under AVIXA credentials above and it meets all of ${esc(c.name)}.</p>` : '';
+}
+
 function electiveRow(e, ctx) {
   const c = ctx.course[e.course_id];
   const st = rowState([e.course_id], e.done && e.via === 'upload' ? e.course_id : null, e.via, e.designation_id, ctx);
@@ -180,7 +198,7 @@ function electiveRow(e, ctx) {
   return `<li class="row-item">
     <div class="row-main">
       <span class="row-name">${courseLine(c)}</span>
-      <span class="meta">${esc(meta)}${s && st.status !== 'revoked' ? ` · completed ${fmtDate(s.completion_date)}` : ''}${e.done && !e.counted ? ' · <b>already used for a core course here</b>' : ''}</span>
+      <span class="meta">${esc(meta)}${c && !c.hours ? ' · <b>Hours not set yet</b> (doesn’t add elective hours until HETMA sets them)' : ''}${s && st.status !== 'revoked' ? ` · completed ${fmtDate(s.completion_date)}` : ''}${e.done && !e.counted ? ' · <b>already used for a core course here</b>' : ''}</span>
       ${st.status === 'revoked' && s?.revoke_reason ? `<div class="reason"><b>HETMA’s note:</b> ${esc(s.revoke_reason)}</div>` : ''}
     </div>
     <div class="row-actions">${st.chip}${st.view || ''}

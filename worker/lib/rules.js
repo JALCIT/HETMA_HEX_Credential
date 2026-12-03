@@ -3,17 +3,21 @@
 // A credential is met when:
 //   • every core requirement is filled by a different course the member has done
 //     (the core course itself, or one of the courses accepted instead of it),
-//   • at least `electives_required` courses from its elective pool are done and not
-//     already used for a core requirement in the same credential, and
+//   • enough electives from its pool are done and not already used for a core
+//     requirement in the same credential: at least `electives_required` courses and at
+//     least `electives_hours` hours (courses without hours count 0 hours), and
 //   • its prerequisite credential (if any) is met.
+// Or: the member holds a current AVIXA credential that meets the whole credential
+// (designation_grants, e.g. CTS → HEx Basic); the prerequisite still applies.
 // A course is "done" when the member has an active, unexpired upload for it, or holds
 // an AVIXA credential (CTS, CTS-D, CTS-I, ANP) that covers it. One course counts toward
 // every credential that uses it, but only once within a credential.
 
 /**
- * @param defs {{ types, links, alts, coverage }} rows from the database:
- *   types    [{ id, key, name, electives_required, prerequisite_id, sort_order }]
- *   links    [{ credential_type_id, course_id, role, label, sort_order }]  (active courses only)
+ * @param defs {{ types, links, alts, coverage, grants }} rows from the database:
+ *   types    [{ id, key, name, electives_required, electives_hours, prerequisite_id, sort_order }]
+ *   links    [{ credential_type_id, course_id, role, label, sort_order, hours }]  (active courses only)
+ *   grants   [{ designation_id, credential_type_id }]
  *   alts     [{ credential_type_id, course_id, alt_course_id }]            (active courses only)
  *   coverage [{ designation_id, course_id }]
  * @param held {{ courses: Iterable<string>, designations: Iterable<string> }}
@@ -29,7 +33,12 @@ export function evaluate(defs, held) {
   const doneVia = course => (uploaded.has(course) ? { via: 'upload' } : coveredBy.has(course) ? { via: 'designation', designation_id: coveredBy.get(course) } : null);
 
   const results = {};
-  for (const t of program.types) results[t.type.id] = evaluateOne(t, doneVia);
+  for (const t of program.types) {
+    const r = evaluateOne(t, doneVia);
+    const grant = [...designations].find(d => program.grants.get(t.type.id)?.has(d));
+    if (grant) { r.granted_by = grant; r.requirementsMet = true; }
+    results[t.type.id] = r;
+  }
   // Prerequisites (follows chains; a loop never counts as met).
   const byId = Object.fromEntries(defs.types.map(t => [t.id, t]));
   const prereqMet = (id, seen = new Set()) => {
@@ -54,6 +63,10 @@ function compile(defs) {
   if (compiled.has(defs)) return compiled.get(defs);
   const covers = new Map();
   for (const c of defs.coverage || []) { if (!covers.has(c.designation_id)) covers.set(c.designation_id, []); covers.get(c.designation_id).push(c.course_id); }
+  const grants = new Map(); // credential type -> Set(designation ids that meet it entirely)
+  for (const g of defs.grants || []) { if (!grants.has(g.credential_type_id)) grants.set(g.credential_type_id, new Set()); grants.get(g.credential_type_id).add(g.designation_id); }
+  const hours = new Map();
+  for (const l of defs.links) if (l.hours !== undefined && l.hours !== null) hours.set(l.course_id, Number(l.hours));
   const types = defs.types.map(type => {
     const links = defs.links.filter(l => l.credential_type_id === type.id).sort((a, b) => a.sort_order - b.sort_order);
     const core = links.filter(l => l.role === 'core').map(l => {
@@ -65,40 +78,26 @@ function compile(defs) {
     const seen = new Set();
     let overlap = false;
     for (const r of core) for (const c of r.options) { if (seen.has(c)) overlap = true; seen.add(c); }
-    return { type, core, electives, overlap };
+    return { type, core, electives, overlap, hours };
   });
-  const out = { types, covers };
+  const out = { types, covers, grants };
   compiled.set(defs, out);
   return out;
 }
 
-function evaluateOne({ type, core: coreDefs, electives: electiveIds, overlap }, doneVia) {
+function evaluateOne({ type, core: coreDefs, electives: electiveIds, overlap, hours }, doneVia) {
   const core = coreDefs.map(r => ({ ...r, candidates: r.options.filter(c => doneVia(c)) }));
   const electiveDone = new Set(electiveIds.filter(c => doneVia(c)));
+  const hoursOf = c => hours.get(c) || 0;
+  // Cost of using a done elective for a core requirement: its hours, then one course.
+  const cost = c => (electiveDone.has(c) ? hoursOf(c) + 0.001 : 0);
   // Fill core requirements with distinct courses: as many as possible, and among those,
-  // using as few elective-pool courses as possible (so they can still count as electives).
+  // using as little of the elective pool as possible (so it can still count as electives).
   let pick;
   if (!overlap) {
-    pick = core.map(r => r.candidates.find(c => !electiveDone.has(c)) || r.candidates[0] || null);
+    pick = core.map(r => r.candidates.reduce((best, c) => (best === null || cost(c) < cost(best) ? c : best), null));
   } else {
-    const memo = new Map();
-    const best = (i, used) => {
-      if (i === core.length) return { filled: 0, lost: 0, pick: [] };
-      const key = `${i}|${[...used].sort().join(',')}`;
-      if (memo.has(key)) return memo.get(key);
-      const skip = best(i + 1, used);
-      let top = { filled: skip.filled, lost: skip.lost, pick: [null, ...skip.pick] };
-      for (const c of core[i].candidates) {
-        if (used.has(c)) continue;
-        const next = new Set(used); next.add(c);
-        const r = best(i + 1, next);
-        const cand = { filled: r.filled + 1, lost: r.lost + (electiveDone.has(c) ? 1 : 0), pick: [c, ...r.pick] };
-        if (cand.filled > top.filled || (cand.filled === top.filled && cand.lost < top.lost)) top = cand;
-      }
-      memo.set(key, top);
-      return top;
-    };
-    pick = best(0, new Set()).pick;
+    pick = matchCore(core.map(r => r.candidates), cost);
   }
   const usedForCore = new Set(pick.filter(Boolean));
 
@@ -106,9 +105,15 @@ function evaluateOne({ type, core: coreDefs, electives: electiveIds, overlap }, 
     const by = pick[i];
     return { course_id: req.course_id, label: req.label, alternatives: req.alternatives, met: Boolean(by), satisfied_by: by || null, ...(by ? doneVia(by) : {}) };
   });
-  const electivesOut = electiveIds.map(c => ({ course_id: c, done: electiveDone.has(c), counted: electiveDone.has(c) && !usedForCore.has(c), ...(doneVia(c) || {}) }));
-  const electivesCounted = electivesOut.filter(e => e.counted).length;
-  const electivesRequired = Number(type.electives_required) || 0; // the admin page warns if the pool is smaller
+  const electivesOut = electiveIds.map(c => ({
+    course_id: c, hours: hours.has(c) ? hours.get(c) : null,
+    done: electiveDone.has(c), counted: electiveDone.has(c) && !usedForCore.has(c), ...(doneVia(c) || {}),
+  }));
+  const counted = electivesOut.filter(e => e.counted);
+  const electivesCounted = counted.length;
+  const electivesHours = Math.round(counted.reduce((n, e) => n + (e.hours || 0), 0) * 100) / 100;
+  const electivesRequired = Number(type.electives_required) || 0; // the admin page warns if the pool is too small
+  const electivesHoursRequired = Number(type.electives_hours) || 0;
   const coreMet = coreOut.filter(c => c.met).length;
   return {
     core: coreOut,
@@ -117,7 +122,42 @@ function evaluateOne({ type, core: coreDefs, electives: electiveIds, overlap }, 
     coreTotal: coreOut.length,
     electivesCounted,
     electivesRequired,
+    electivesHours,
+    electivesHoursRequired,
+    granted_by: null,
     // A credential with nothing in it can't be earned.
-    requirementsMet: coreOut.length + electivesRequired > 0 && coreMet === coreOut.length && electivesCounted >= electivesRequired,
+    requirementsMet: coreOut.length + electivesRequired + electivesHoursRequired > 0 && coreMet === coreOut.length
+      && electivesCounted >= electivesRequired && electivesHours >= electivesHoursRequired,
   };
+}
+
+// Fills core requirements when they share candidate courses: min-cost max matching
+// (successive shortest paths). Fills as many requirements as possible, then keeps the
+// total cost (elective hours used up) lowest. Small graphs, so this runs in well under
+// a millisecond.
+function matchCore(candidates, cost) {
+  const courses = [...new Set(candidates.flat())];
+  const n = candidates.length, m = courses.length;
+  const S = 0, T = 1 + n + m, N = T + 1;
+  const graph = Array.from({ length: N }, () => []);
+  const edge = (u, v, c) => { graph[u].push({ v, cap: 1, cost: c, rev: graph[v].length }); graph[v].push({ v: u, cap: 0, cost: -c, rev: graph[u].length - 1 }); };
+  const idx = new Map(courses.map((c, i) => [c, 1 + n + i]));
+  candidates.forEach((list, i) => { edge(S, 1 + i, 0); for (const c of list) edge(1 + i, idx.get(c), cost(c)); });
+  courses.forEach((c, i) => edge(1 + n + i, T, 0));
+  for (;;) {
+    const dist = new Array(N).fill(Infinity), prev = new Array(N).fill(null), inQ = new Array(N).fill(false);
+    dist[S] = 0; const q = [S]; inQ[S] = true;
+    while (q.length) {
+      const u = q.shift(); inQ[u] = false;
+      graph[u].forEach((e, k) => {
+        if (e.cap > 0 && dist[u] + e.cost < dist[e.v] - 1e-9) { dist[e.v] = dist[u] + e.cost; prev[e.v] = [u, k]; if (!inQ[e.v]) { q.push(e.v); inQ[e.v] = true; } }
+      });
+    }
+    if (dist[T] === Infinity) break;
+    for (let v = T; v !== S; v = prev[v][0]) { const [u, k] = prev[v]; const e = graph[u][k]; e.cap -= 1; graph[v][e.rev].cap += 1; }
+  }
+  return candidates.map((list, i) => {
+    const used = graph[1 + i].find(e => e.v > n && e.v < T && e.cap === 0);
+    return used ? courses[used.v - 1 - n] : null;
+  });
 }

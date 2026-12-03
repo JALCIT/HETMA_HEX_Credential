@@ -36,6 +36,7 @@ const ROUTES = [
   ['PUT', '/api/admin/courses/:id', admin.updateCourse, 'staff'],
   ['DELETE', '/api/admin/courses/:id', admin.deleteCourse, 'staff'],
   ['PUT', '/api/admin/courses/:id/coverage', admin.setCoverage, 'staff'],
+  ['PUT', '/api/admin/designations/:id', admin.updateDesignation, 'staff'],
   ['POST', '/api/admin/providers', admin.createProvider, 'staff'],
   ['PUT', '/api/admin/providers/:id', admin.updateProvider, 'staff'],
   ['DELETE', '/api/admin/providers/:id', admin.deleteProvider, 'staff'],
@@ -106,7 +107,7 @@ export default {
       env.DB.prepare('delete from rate_limit_hits where at < ?').bind(cutoff(864e5)),
     ]);
     const r = await recompute(env);
-    const s = await syncPendingBadges(env, 5); // ~6 queries each: stays under D1's 50 per run
+    const s = await syncPendingBadges(env, 10, 30); // stops at ~30 queries, leaving room under D1's 50 per run
     console.log(`scheduled: ${r.earned.length} earned, ${r.ended.length} ended, ${s.synced} badges synced (${s.failed} failed)`);
   },
 };

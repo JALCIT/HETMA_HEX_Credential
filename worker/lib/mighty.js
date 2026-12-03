@@ -57,8 +57,9 @@ export async function lookupTier(cfg, mightyId) {
 }
 
 /**
- * Makes a member's Mighty badges match their credentials: one badge per credential
- * (credential_types.badge_id; credentials without a badge ID are skipped). Reads
+ * Makes a member's Mighty badges match their credentials: one badge per HEx credential
+ * (credential_types.badge_id) and per current AVIXA credential (designations.badge_id);
+ * anything without a badge ID is skipped. Reads
  * Mighty first, so it's safe to retry and safe if someone changed a badge by hand.
  * Never throws. Returns { ok, actions: [{ credential, action }] }.
  */
@@ -67,18 +68,26 @@ export async function syncBadge(env, userId, { force = false } = {}) {
   const db = env.DB;
   const user = await db.prepare('select mighty_member_id from users where id = ?').bind(userId).first();
   if (!user) return { ok: true, skipped: 'no_user', actions: [] };
-  const rows = (await db.prepare(`select mc.credential_type_id, mc.badge_desired, mc.badge_awarded, mc.badge_error, mc.badge_synced_at, t.badge_id, t.key
+  // HEx credentials and AVIXA credentials each have their own Mighty badge.
+  const rows = (await db.prepare(`select 'credential' as kind, mc.credential_type_id as item_id, mc.badge_desired, mc.badge_awarded, mc.badge_error, mc.badge_synced_at, t.badge_id, t.key, t.sort_order
       from member_credentials mc join credential_types t on t.id = mc.credential_type_id
-     where mc.user_id = ? and t.badge_id is not null order by t.sort_order`).bind(userId).all()).results;
+     where mc.user_id = ?1 and t.badge_id is not null
+    union all
+    select 'avixa', md.designation_id, md.badge_desired, md.badge_awarded, md.badge_error, md.badge_synced_at, d.badge_id, 'avixa:' || d.code, 1000 + d.sort_order
+      from member_designations md join designations d on d.id = md.designation_id
+     where md.user_id = ?1 and d.badge_id is not null
+    order by 9`).bind(userId).all()).results;
   if (!rows.length) return { ok: true, skipped: 'no_credential', actions: [] };
   if (!cfg.adminKey || !cfg.network) return { ok: true, skipped: 'not_configured', actions: [] };
   const settled = r => Boolean(r.badge_desired) === Boolean(r.badge_awarded) && !r.badge_error && r.badge_synced_at && Date.now() - Date.parse(r.badge_synced_at) < 60_000;
   if (!force && rows.every(settled)) return { ok: true, actions: [], recent: true };
   const mid = user.mighty_member_id;
   const stmts = [], actions = [], errors = [];
+  const where = r => (r.kind === 'avixa' ? 'member_designations' : 'member_credentials');
+  const col = r => (r.kind === 'avixa' ? 'designation_id' : 'credential_type_id');
   const failRow = (r, message) => {
     errors.push(message);
-    stmts.push(db.prepare('update member_credentials set badge_error = ?, badge_synced_at = ? where user_id = ? and credential_type_id = ?').bind(message.slice(0, 500), now(), userId, r.credential_type_id));
+    stmts.push(db.prepare(`update ${where(r)} set badge_error = ?1, badge_synced_at = ?2 where user_id = ?3 and ${col(r)} = ?4`).bind(message.slice(0, 500), now(), userId, r.item_id));
     stmts.push(auditStmt(db, { action: 'badge_sync_failed', targetUser: userId, targetType: 'system', targetId: userId, details: { credential: r.key, message: message.slice(0, 200) } }));
   };
   try {
@@ -89,6 +98,8 @@ export async function syncBadge(env, userId, { force = false } = {}) {
       for (const r of rows) {
         const desired = Boolean(r.badge_desired);
         const has = have.has(String(r.badge_id));
+        // Already right in Mighty and in our records: nothing to write.
+        if (desired === has && Boolean(r.badge_awarded) === desired && !r.badge_error) continue;
         let action = null;
         if (desired && !has) {
           const res = await mightyAdmin(cfg, 'POST', `/members/${mid}/badges`, { badge_id: Number(r.badge_id) });
@@ -101,11 +112,11 @@ export async function syncBadge(env, userId, { force = false } = {}) {
         }
         // Record the result only if the credential didn't change while we talked to
         // Mighty; otherwise flag it so the scheduled job checks Mighty again.
-        stmts.push(db.prepare(`update member_credentials
+        stmts.push(db.prepare(`update ${where(r)}
                                   set badge_awarded = case when badge_desired = ?1 then ?1 else badge_awarded end,
                                       badge_error = case when badge_desired = ?1 then null else 'Credential changed during badge sync; re-checking.' end,
                                       badge_synced_at = ?2
-                                where user_id = ?3 and credential_type_id = ?4`).bind(desired ? 1 : 0, now(), userId, r.credential_type_id));
+                                where user_id = ?3 and ${col(r)} = ?4`).bind(desired ? 1 : 0, now(), userId, r.item_id));
         if (action) {
           actions.push({ credential: r.key, action });
           stmts.push(auditStmt(db, { action, targetUser: userId, targetType: 'system', targetId: userId, details: { credential: r.key, mighty_member_id: mid } }));
@@ -117,17 +128,31 @@ export async function syncBadge(env, userId, { force = false } = {}) {
     rows.filter(r => !done.has(r.key)).forEach(r => failRow(r, `Couldn't reach Mighty: ${e.message}`));
   }
   if (stmts.length) await db.batch(stmts);
-  return errors.length ? { ok: false, error: 'badge_sync_failed', message: errors[0], actions } : { ok: true, actions };
+  const queries = 2 + stmts.length; // for callers keeping under D1's per-request limit
+  return errors.length ? { ok: false, error: 'badge_sync_failed', message: errors[0], actions, queries } : { ok: true, actions, queries };
 }
 
-/** Syncs badges for up to `max` members whose badges don't match (the rest wait for the next run). */
-export async function syncPendingBadges(env, max = 8) {
-  const rows = (await env.DB.prepare(`select mc.user_id from member_credentials mc join credential_types t on t.id = mc.credential_type_id
-     where t.badge_id is not null and (mc.badge_desired <> mc.badge_awarded or mc.badge_error is not null)
-     group by mc.user_id order by min(mc.updated_at) limit ?`).bind(max).all()).results;
+/**
+ * Syncs badges for up to `max` members whose badges don't match, stopping early once
+ * about `budget` database queries are used (the rest wait for the next run).
+ */
+export async function syncPendingBadges(env, max = 8, budget = 30) {
+  const rows = (await env.DB.prepare(`select user_id from (
+       select mc.user_id, mc.updated_at from member_credentials mc join credential_types t on t.id = mc.credential_type_id
+        where t.badge_id is not null and (mc.badge_desired <> mc.badge_awarded or mc.badge_error is not null)
+       union all
+       select md.user_id, md.updated_at from member_designations md join designations d on d.id = md.designation_id
+        where d.badge_id is not null and (md.badge_desired <> md.badge_awarded or md.badge_error is not null))
+     group by user_id order by min(updated_at) limit ?`).bind(max).all()).results;
   let failedCount = 0;
-  for (const r of rows) { const s = await syncBadge(env, r.user_id, { force: true }); if (!s.ok) failedCount++; }
-  return { synced: rows.length, failed: failedCount };
+  let used = 1, synced = 0;
+  for (const r of rows) {
+    if (used >= budget) break;
+    const s = await syncBadge(env, r.user_id, { force: true });
+    used += s.queries || 2; synced++;
+    if (!s.ok) failedCount++;
+  }
+  return { synced, failed: failedCount };
 }
 
 // ---------------------------------------------------------------- sign-in routes

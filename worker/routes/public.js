@@ -14,8 +14,11 @@ export async function publicCredential(req, env, ctx, user, { slug }) {
   const { results } = await evaluateMember(env, c.user_id);
   const r = results[c.credential_type_id];
   const active = c.status === 'active' && Boolean(r?.met);
-  let core = [], electives = [];
-  if (active) {
+  let core = [], electives = [], metBy = null;
+  if (active && r.granted_by) {
+    const d = await env.DB.prepare('select code, name from designations where id = ?').bind(r.granted_by).first();
+    metBy = d ? `AVIXA ${d.code} (${d.name})` : 'an AVIXA credential';
+  } else if (active) {
     const ids = [...r.core.map(x => x.satisfied_by), ...r.electives.filter(e => e.counted).map(e => e.course_id)];
     const names = Object.fromEntries((await env.DB.prepare(`select c.id, c.name, p.name as provider from courses c join providers p on p.id = c.provider_id
                                                              where c.id in (select value from json_each(?))`).bind(JSON.stringify(ids)).all()).results.map(x => [x.id, `${x.name} (${x.provider})`]));
@@ -24,6 +27,6 @@ export async function publicCredential(req, env, ctx, user, { slug }) {
   }
   return json({
     found: true, name: c.full_name, key: c.key, credential: c.credential_name, description: c.description,
-    status: active ? 'active' : 'inactive', earned_at: c.earned_at, first_earned_at: c.first_earned_at, core, electives,
+    status: active ? 'active' : 'inactive', earned_at: c.earned_at, first_earned_at: c.first_earned_at, core, electives, met_by: metBy,
   }, 200, { 'Cache-Control': 'public, max-age=60' });
 }

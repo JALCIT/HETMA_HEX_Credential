@@ -7,14 +7,16 @@ import { evaluate } from './rules.js';
 
 /** Statements that load the program definition (run them inside a batch). */
 export const defsStatements = db => [
-  db.prepare('select id, key, name, description, sort_order, electives_required, prerequisite_id, badge_id from credential_types order by sort_order, name'),
-  db.prepare(`select l.credential_type_id, l.course_id, l.role, l.label, l.sort_order
+  db.prepare('select id, key, name, description, sort_order, electives_required, electives_hours, prerequisite_id, badge_id from credential_types order by sort_order, name'),
+  db.prepare(`select l.credential_type_id, l.course_id, l.role, l.label, l.sort_order, c.hours
                 from credential_courses l join courses c on c.id = l.course_id where c.is_active = 1`),
   db.prepare(`select a.credential_type_id, a.course_id, a.alt_course_id
                 from core_alternatives a join courses c on c.id = a.alt_course_id where c.is_active = 1`),
   db.prepare('select designation_id, course_id from designation_courses'),
+  db.prepare('select designation_id, credential_type_id from designation_grants'),
 ];
-export const defsFrom = ([types, links, alts, coverage]) => ({ types: types.results, links: links.results, alts: alts.results, coverage: coverage.results });
+export const DEFS_COUNT = 5;
+export const defsFrom = ([types, links, alts, coverage, grants]) => ({ types: types.results, links: links.results, alts: alts.results, coverage: coverage.results, grants: grants.results });
 
 /** Statement: what members currently hold (active, unexpired uploads). ?1 = today. */
 export const heldStatement = (db, userId = null) =>
@@ -39,7 +41,7 @@ export async function evaluateMember(env, userId) {
   const db = env.DB;
   const res = await db.batch([...defsStatements(db), heldStatement(db, userId)]);
   const defs = defsFrom(res);
-  const held = heldByUser(res[4].results).get(userId) || EMPTY;
+  const held = heldByUser(res[DEFS_COUNT].results).get(userId) || EMPTY;
   return { defs, held, results: evaluate(defs, held) };
 }
 
@@ -58,11 +60,24 @@ export async function recompute(env, userId = null) {
     userId
       ? db.prepare('select user_id, credential_type_id, status from member_credentials where user_id = ?').bind(userId)
       : db.prepare('select user_id, credential_type_id, status from member_credentials'),
+    userId
+      ? db.prepare('select user_id, designation_id, badge_desired from member_designations where user_id = ?').bind(userId)
+      : db.prepare('select user_id, designation_id, badge_desired from member_designations'),
   ]);
   const defs = defsFrom(res);
-  const held = heldByUser(res[4].results);
-  const current = new Map(res[5].results.map(r => [`${r.user_id}|${r.credential_type_id}`, r.status]));
-  const users = new Set(userId ? [userId] : [...held.keys(), ...res[5].results.map(r => r.user_id)]);
+  const held = heldByUser(res[DEFS_COUNT].results);
+  const mine = res[DEFS_COUNT + 1].results, avixaRows = res[DEFS_COUNT + 2].results;
+  const current = new Map(mine.map(r => [`${r.user_id}|${r.credential_type_id}`, r.status]));
+  const users = new Set(userId ? [userId] : [...held.keys(), ...mine.map(r => r.user_id), ...avixaRows.map(r => r.user_id)]);
+
+  // AVIXA badges follow whether the member's proof is current.
+  const avixaNow = new Map(avixaRows.map(r => [`${r.user_id}|${r.designation_id}`, r.badge_desired]));
+  const avixaOn = [], avixaOff = [];
+  for (const u of users) {
+    const hold = held.get(u)?.designations || new Set();
+    for (const d of hold) if (avixaNow.get(`${u}|${d}`) !== 1) avixaOn.push([u, d]);
+  }
+  for (const r of avixaRows) if (r.badge_desired === 1 && users.has(r.user_id) && !held.get(r.user_id)?.designations.has(r.designation_id)) avixaOff.push([r.user_id, r.designation_id]);
 
   const earned = [], ended = [];
   for (const u of users) {
@@ -95,9 +110,22 @@ export async function recompute(env, userId = null) {
         select ?1, null, j.value ->> '$[0]', j.value ->> '$[1]', 'credential', j.value ->> '$[2]', json_object('credential', j.value ->> '$[3]')
           from json_each(?2) j`).bind(t, JSON.stringify(entries)));
   }
+  if (avixaOn.length) {
+    stmts.push(db.prepare(`insert into member_designations (user_id, designation_id, badge_desired, updated_at)
+        select j.value ->> '$[0]', j.value ->> '$[1]', 1, ?1 from json_each(?2) j where true
+        on conflict (user_id, designation_id) do update set badge_desired = 1, updated_at = excluded.updated_at`).bind(t, JSON.stringify(avixaOn)));
+  }
+  if (avixaOff.length) {
+    stmts.push(db.prepare(`update member_designations set badge_desired = 0, updated_at = ?1
+        where exists (select 1 from json_each(?2) j where j.value ->> '$[0]' = member_designations.user_id and j.value ->> '$[1]' = member_designations.designation_id)`).bind(t, JSON.stringify(avixaOff)));
+  }
   if (stmts.length) await db.batch(stmts);
   const pair = ([user_id, credential_type_id, key]) => ({ user_id, credential_type_id, key });
-  return { earned: earned.map(pair), ended: ended.map(pair), users: [...new Set(entries.map(e => e[1]))] };
+  return {
+    earned: earned.map(pair), ended: ended.map(pair),
+    // Members whose credentials or AVIXA badges changed (their Mighty badges need a sync).
+    users: [...new Set([...entries.map(e => e[1]), ...avixaOn.map(a => a[0]), ...avixaOff.map(a => a[0])])],
+  };
 }
 
 /** One member: { changed, earned: [keys], ended: [keys] } for the UI. */

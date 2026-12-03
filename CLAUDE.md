@@ -4,7 +4,7 @@ Read this first in every session. Last updated: 2026-12-02.
 
 ## What this is
 
-The HEx Credential site at **https://hex-credential.hetma.workers.dev** (hex.hetma.org later). HETMA community members sign in with their Mighty account (community.hetma.org), earn stackable credentials (HEx Basic, then HEx Networking and HEx Audio) by uploading vendor training certificates for each credential's core courses and electives; a current AVIXA CTS/CTS-D/CTS-I/ANP covers the courses mapped to it. Each credential is a Mighty badge plus a public credential page. Program source: HETMA's `HEX_Training_Resources.xlsx` (Dec 2026), seeded by migration 0003; admins change it in Admin → Credentials / Courses. Honor system: uploads count once the member attests they're genuine; admins audit, verify and revoke.
+The HEx Credential site at **https://hex-credential.hetma.workers.dev** (hex.hetma.org later). HETMA community members sign in with their Mighty account (community.hetma.org), earn stackable credentials (HEx Basic, then HEx Networking and HEx Audio) by uploading vendor training certificates for each credential's core courses plus 12 elective hours. A current AVIXA CTS/CTS-D/CTS-I meets all of HEx Basic and ANP meets all of HEx Networking (prerequisite still applies); AVIXA credentials can also cover single courses. Each HEx credential and each current AVIXA credential is a Mighty badge; HEx credentials also get a public credential page. Program source: HETMA's `HEX_Training_Resources.xlsx` (Dec 2026), seeded by migration 0003; admins change it in Admin → Credentials / Courses. Honor system: uploads count once the member attests they're genuine; admins audit, verify and revoke.
 
 Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (certificate files), a cron every 15 minutes. Moved off Supabase + Vercel in December 2026 (Supabase's free plan kept pausing). The Event Passport is still on Supabase, so merging the two later means porting one of them.
 
@@ -13,7 +13,7 @@ Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (cer
 - **Wording:** "credential" / "HEx Credential". Never "certification" or "certified". Vendor documents are "certificates".
 - **Cloudflare:** account "Community@hetma.org's Account" (`86c34e4861792260a1edd7f2d3cc21f0`; also holds the hetma.org zone and the `hetma.workers.dev` subdomain with other HETMA Workers). Dustin signs in as regionalgroups@hetma.org, a super admin there. **Never change account-level settings (workers.dev subdomain, members, billing) without asking.** Worker `hex-credential`, D1 `hex-credential` (`10e67e7c-337c-429b-b099-ef096f0788b2`), R2 bucket `hex-credential-certificates` (all in `wrangler.jsonc`).
 - **hetma.org DNS (Dec 2026):** the zone was added to Cloudflare under *Community@hetma.org's Account* on Nov 20 but is still `initializing` (nameservers at GoDaddy). Its imported records are missing `community.hetma.org` (Mighty) and proxy the Microsoft 365 records (autodiscover, msoid, lyncdiscover, sip), which must be DNS-only. Fix both before switching nameservers. The zone is in the same account as the Worker, so hex.hetma.org only needs the zone to become active.
-- **Mighty:** OAuth app "HETMA Credential (test)" (Client ID `_KnqBPqFFhIgohk8Tjboodj6CB29shemC_F6fciCkN4`, redirect `https://hex-credential.hetma.workers.dev/auth/callback`); Network ID `6821587`; badge "HEx Credential" ID `25410134` (used for HEx Basic; Networking and Audio badge IDs are set by a super admin in Admin → Credentials, stored in `credential_types.badge_id`); issuer `https://community.hetma.org`; plans General `1736546`, Higher Ed Hub `1819684`; Admin API base `https://api.mn.co/admin/v1/networks/{network}`. Sign-in identity is GraphQL `me { resourceId }` (`id` is a Relay global ID; `resourceId` is the Admin API member ID). Dustin is member `10023397` (`BOOTSTRAP_MIGHTY_ID`).
+- **Mighty:** OAuth app "HETMA Credential (test)" (Client ID `_KnqBPqFFhIgohk8Tjboodj6CB29shemC_F6fciCkN4`, redirect `https://hex-credential.hetma.workers.dev/auth/callback`); Network ID `6821587`; badges HEx Basic `25410134`, HEx Networking `25868625`, HEx Audio `25868631` (`credential_types.badge_id`), AVIXA badges in `designations.badge_id` (set by a super admin in Admin → Credentials); issuer `https://community.hetma.org`; plans General `1736546`, Higher Ed Hub `1819684`; Admin API base `https://api.mn.co/admin/v1/networks/{network}`. Sign-in identity is GraphQL `me { resourceId }` (`id` is a Relay global ID; `resourceId` is the Admin API member ID). Dustin is member `10023397` (`BOOTSTRAP_MIGHTY_ID`).
 
 ## Ground rules (non-negotiable)
 
@@ -30,7 +30,7 @@ Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (cer
 ## Layout
 
 - `worker/index.js` routes + scheduled job · `worker/lib/` (`mighty.js` sign-in/tier/badge, `session.js`, `rules.js` pure credential rules, `credential.js` loads data + records status, `audit.js`, `ratelimit.js`, `util.js`) · `worker/routes/` (`member.js`, `public.js`, `admin.js`, `testhooks.js` local-only)
-- `migrations/0001_initial.sql` base schema · `0002` old placeholder areas (replaced) · `0003_stackable_credentials.sql` credentials, courses, AVIXA coverage + seed from the spreadsheet
+- `migrations/0001_initial.sql` base schema · `0002` old placeholder areas (replaced) · `0003_stackable_credentials.sql` credentials, courses, AVIXA coverage + seed from the spreadsheet · `0004_avixa_grants_hours_badges.sql` AVIXA credentials meeting whole HEx credentials, elective hours, AVIXA badge state
 - `src/main.js` router + sign-in page · `src/shell.js` · `src/api.js` fetch calls · `src/pages/` member, admin, public · `src/lib/credential.js` (pure, unit tested)
 - `public/_headers` CSP and security headers for the pages
 - `dev/start.sh` local stack (wrangler dev + `dev/mock-mighty.mjs` + `dev/seed-demo.mjs`), `dev/signin.mjs` shared sign-in driver
@@ -40,14 +40,13 @@ Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (cer
 ```bash
 npm install
 npm run stack:start      # fresh local D1/R2 + Worker on :8787 + mock Mighty + demo members
-npm test && npm run test:integration && npm run stack:start && npm run test:e2e   # 22 unit, 46 integration, 10 e2e (e2e: set CHROMIUM_PATH to a full Chromium; the headless shell can't open PDF tabs)
+npm test && npm run test:integration && npm run stack:start && npm run test:e2e   # 25 unit, 49 integration, 10 e2e (e2e: set CHROMIUM_PATH to a full Chromium; the headless shell can't open PDF tabs)
 ```
 Run `stack:start` before integration tests and again before e2e. `stack:start` prints "Worker didn't start" if the port is taken; run `npm run stack:stop` first.
 
 ## Open items
 
-- Badge IDs for HEx Networking and HEx Audio (create the badges in Mighty, then Admin → Credentials → Edit).
-- Electives by hours ("or N instruction hours") is to be decided by HETMA; only course counts are built.
-- CTS-D and CTS-I were seeded to cover the same courses as CTS (both require CTS); confirm with HETMA.
+- Hours missing on 14 courses (they add 0 elective hours until set in Admin → Courses).
+- AVIXA badges: create in Mighty (art in `docs/badge-art/AVIXA-*`), then set IDs in Admin → Credentials → AVIXA credentials.
 - Confirm on real Mighty: Dustin's account shows no tier (likely: hosts aren't on a plan; sign-in logs the plan IDs); join page honours `from=`.
 - Not built: Mighty webhooks for tier changes, PDF credential or email, embedding in Mighty (would need `frame-ancestors` and a popup sign-in).

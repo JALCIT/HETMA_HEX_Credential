@@ -6,6 +6,8 @@ export const FILE_TYPES = { 'application/pdf': 'PDF', 'image/png': 'PNG', 'image
 /** Badge artwork for a credential key (basic, networking, audio), or '' if there isn't one. */
 const BADGES = new Set(['basic', 'networking', 'audio']);
 export const badgeSrc = key => (BADGES.has(key) ? `/assets/badges/hex-${key}.png` : '');
+const AVIXA = { 'CTS': 'cts', 'CTS-D': 'cts-d', 'CTS-I': 'cts-i', 'ANP': 'anp' };
+export const avixaBadgeSrc = code => (AVIXA[code] ? `/assets/badges/avixa-${AVIXA[code]}.png` : '');
 
 export const today = () => new Date().toISOString().slice(0, 10);
 export const isExpired = (s, on = today()) => Boolean(s.expires_on && s.expires_on < on);
@@ -34,12 +36,24 @@ export function itemStatus(id, submissions, key = 'course_id', on = today()) {
   return { status: 'none', submission: null };
 }
 
-/** Share of a credential done, counting core courses and electives up to the number needed. */
+/**
+ * How much of a credential is done, as whole steps for the progress ring: one step per
+ * core course, plus elective steps (one per course needed, or one per 3 hours needed).
+ * A credential met through an AVIXA credential is complete.
+ */
 export function progressOf(p) {
-  const total = p.coreTotal + p.electivesRequired;
-  const done = p.coreMet + Math.min(p.electivesCounted, p.electivesRequired);
-  return { done, total };
+  const hoursSteps = p.electivesHoursRequired ? Math.ceil(p.electivesHoursRequired / 3) : 0;
+  const electiveSteps = Math.max(p.electivesRequired || 0, hoursSteps);
+  const total = p.coreTotal + electiveSteps;
+  if (p.granted_by) return { done: total, total };
+  const byCount = p.electivesRequired ? Math.min(p.electivesCounted, p.electivesRequired) / p.electivesRequired : 1;
+  const byHours = p.electivesHoursRequired ? Math.min(p.electivesHours || 0, p.electivesHoursRequired) / p.electivesHoursRequired : 1;
+  const electiveDone = electiveSteps ? Math.floor(Math.min(byCount, byHours) * electiveSteps) : 0;
+  return { done: p.coreMet + electiveDone, total };
 }
+
+/** "12 hrs", "1 hr", "4.5 hrs" */
+export const fmtHours = h => `${Number(h)} hr${Number(h) === 1 ? '' : 's'}`;
 
 /** Human-friendly credential ID shown on the public page, e.g. HETMA-2026-3F9A-0C21. */
 export function credentialId(slug, earnedAt) {

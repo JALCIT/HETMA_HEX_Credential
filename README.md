@@ -1,6 +1,6 @@
 # HEx Credential
 
-Members of the HETMA community sign in with their Mighty account and earn **stackable HEx credentials**: **HEx Basic** first, then **HEx Networking** and **HEx Audio**. Each credential needs every one of its core courses plus a set number of electives from an approved list. Members upload the certificate for each course, and a current AVIXA **CTS, CTS-D, CTS-I or ANP** can stand in for the courses mapped to it. Each credential earned is a badge on the member's Mighty profile plus a public credential page they can add to LinkedIn. It runs on an **honor system**: uploads count as soon as the member confirms they're genuine. HETMA admins can spot-check, verify, revoke, restore and pause uploads, and every action is audited.
+Members of the HETMA community sign in with their Mighty account and earn **stackable HEx credentials**: **HEx Basic** first, then **HEx Networking** and **HEx Audio**. Each credential needs every one of its core courses plus 12 hours of electives from an approved list. Members upload the certificate for each course. A current AVIXA **CTS, CTS-D or CTS-I** meets all of HEx Basic and an **ANP** meets all of HEx Networking (after Basic); AVIXA credentials can also cover single courses, and each one adds its own badge to the member's Mighty profile while it's current. Each HEx credential earned is a badge on the member's Mighty profile plus a public credential page they can add to LinkedIn. It runs on an **honor system**: uploads count as soon as the member confirms they're genuine. HETMA admins can spot-check, verify, revoke, restore and pause uploads, and every action is audited.
 
 Live at **https://hex-credential.hetma.workers.dev** (Cloudflare; moving to hex.hetma.org once the hetma.org DNS move is finished). Setup: **[docs/SETUP.md](docs/SETUP.md)** · security: [docs/SECURITY.md](docs/SECURITY.md) · working with Claude: [CLAUDE.md](CLAUDE.md).
 
@@ -59,7 +59,7 @@ npm run stack:stop
 
 ```bash
 npm test                  # unit: credential rules, course status, file checks, PKCE, cookies, tier mapping
-npm run stack:start && npm run test:integration   # 46 tests against the real Worker
+npm run stack:start && npm run test:integration   # 49 tests against the real Worker
 npm run stack:start && npm run test:e2e           # 10 Playwright tests, phone + desktop (set CHROMIUM_PATH if needed)
 ```
 
@@ -69,7 +69,7 @@ Integration tests cover sign-in (PKCE, issuer check, single-use state, login CSR
 
 - Membership tier refreshes at each sign-in. Mighty webhooks could keep it current between sign-ins; not built yet.
 - No PDF certificate or email; the public page is the shareable proof.
-- Electives are counted by number of courses. An hours-based option ("or N instruction hours") isn't built yet; course hours are already stored.
+- Elective hours come from each course's planning hours; a course without hours adds 0 hours until an admin sets them.
 - Re-checking every member runs in the Worker (about 0.03 ms of CPU per member). Cloudflare's free plan allows 10 ms per request, so past a few hundred members with uploads, switch to Workers Paid ($5/month).
 - Members can't delete their own uploads (by design, for the audit trail); admins revoke instead.
 - The join hand-off passes a return address (`from=`) to the community join page. If Mighty ignores it, new members land in the community and need to come back and press Sign in.

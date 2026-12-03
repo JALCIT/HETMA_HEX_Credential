@@ -27,8 +27,9 @@ export async function renderPublic(slug) {
       <h2>${esc(c.credential)}</h2>
       ${active ? `
         <p class="lede">Issued by HETMA on ${fmtDate(c.earned_at)}.${c.description ? ` ${esc(c.description)}` : ''}</p>
+        ${c.met_by ? `<h3 class="eyebrow">Earned through</h3>${list([c.met_by])}` : `
         <h3 class="eyebrow">Core courses (${c.core.length})</h3>${list(c.core)}
-        ${c.electives.length ? `<h3 class="eyebrow">Electives (${c.electives.length})</h3>${list(c.electives)}` : ''}`
+        ${c.electives.length ? `<h3 class="eyebrow">Electives (${c.electives.length})</h3>${list(c.electives)}` : ''}`}`
       : `<div class="notice warn">${icon('info')}<span>This credential is no longer active.</span></div>`}
       <dl class="verify">
         <div><dt>Credential ID</dt><dd class="mono">${esc(id)}</dd></div>

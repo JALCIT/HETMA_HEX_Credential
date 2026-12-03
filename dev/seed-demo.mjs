@@ -1,6 +1,6 @@
 // Demo members for local development (needs the local stack's test hooks):
 //   Alex Kim (1004)       super admin (BOOTSTRAP_MIGHTY_ID in .dev.vars)
-//   Jordan Rivera (1001)  Higher Ed Hub, HEx Basic in progress (holds AVIXA CTS; AV Associate and 2 electives to go)
+//   Jordan Rivera (1001)  Higher Ed Hub, holds AVIXA ANP; HEx Basic needs only AV Associate (then Networking follows via ANP)
 //   Priya Shah (1002)     General, HEx Basic earned (badge on), HEx Networking and Audio started
 //   Sam Newmember (1003)  no account yet (first sign-in creates it)
 import { randomUUID } from 'node:crypto';
@@ -29,9 +29,10 @@ const c = name => { if (!courses[name]) throw new Error(`no course ${name}`); re
 const basicCore = ['AV Associate', 'Dante Certification Level 1 (3rd Edition)', 'CTS 1: AV Technology', 'Quick Start: Onboarding the AV Industry',
   'Audio Essentials | Core Curriculum', 'Video Essentials | Core Curriculum', 'Networking Essentials | Core Curriculum', 'AV Certification Level 1'];
 
-// Jordan: holds AVIXA CTS (covers CTS 1 and Quick Start), still needs AV Associate and two electives.
-await addUpload(users['1001'], { designation: desig.CTS, daysAgo: 200, expires: day(600) });
-for (const [i, n] of basicCore.slice(1).filter(n => !n.startsWith('CTS 1') && !n.startsWith('Quick Start')).entries()) await addUpload(users['1001'], { course: c(n), daysAgo: 40 - i });
+// Jordan: holds AVIXA ANP (meets all of HEx Networking once Basic is done, and covers
+// Netgear AV Certification Level 1). Electives: 4 + 16 hours. Still needs AV Associate.
+await addUpload(users['1001'], { designation: desig.ANP, daysAgo: 200, expires: day(600) });
+for (const [i, n] of basicCore.slice(1).filter(n => n !== 'AV Certification Level 1').entries()) await addUpload(users['1001'], { course: c(n), daysAgo: 40 - i });
 for (const n of ['HDBaseT Master Program', 'Q-SYS Level One']) await addUpload(users['1001'], { course: c(n), daysAgo: 12 });
 
 // Priya: HEx Basic earned; started Networking and Audio (Dante Level 2 counts toward both).
@@ -40,4 +41,4 @@ for (const n of ['Q-SYS Level One', 'Math Basics', 'Microsoft Teams Rooms Fundam
 for (const n of ['Dante Certification Level 2 (3rd Edition)', 'Networking Technology Online', 'AV Certification Level 2']) await addUpload(users['1002'], { course: c(n), daysAgo: 20 });
 
 await hook('cron'); // credentials + Mighty badges catch up, as the hourly job would
-console.log('Demo members ready: Alex Kim (super admin), Jordan Rivera (HEx Basic in progress, holds CTS), Priya Shah (HEx Basic earned).');
+console.log('Demo members ready: Alex Kim (super admin), Jordan Rivera (holds ANP; HEx Basic needs AV Associate), Priya Shah (HEx Basic earned).');

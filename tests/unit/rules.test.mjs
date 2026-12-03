@@ -89,4 +89,32 @@ describe('credential rules', () => {
     expect(Date.now() - t0).toBeLessThan(500);
     expect(r).toMatchObject({ coreMet: 12, electivesCounted: 3, met: false });
   });
+
+  it('electives by hours: counted hours must reach the hours needed; courses without hours add nothing', () => {
+    const d = { ...defs, types: [{ ...types[0], electives_required: 0, electives_hours: 12 }, types[1]],
+      links: defs.links.map(l => ({ ...l, hours: { e1: 8, e2: 4, e3: null, netplus: 60 }[l.course_id] ?? null })) };
+    const run2 = c => evaluate(d, { courses: c, designations: [] }).B;
+    expect(run2(['cts1', 'dante1', 'e1', 'e3'])).toMatchObject({ electivesHours: 8, electivesHoursRequired: 12, met: false });
+    expect(run2(['cts1', 'dante1', 'e1', 'e2'])).toMatchObject({ electivesHours: 12, met: true });
+    expect(run2(['cts1', 'dante1', 'e1', 'e3']).electives.find(e => e.course_id === 'e3')).toMatchObject({ counted: true, hours: null });
+  });
+
+  it('when a course could fill a core slot or count as an elective, the arrangement keeps the most elective hours', () => {
+    const d = { types: [{ id: 'N', electives_required: 0, electives_hours: 12, prerequisite_id: null }],
+      links: [link('N', 'nto', 'core', 1), { ...link('N', 'netplus', 'elective', 2), hours: 60 }, { ...link('N', 'ccna', 'elective', 3), hours: 2 }],
+      alts: [{ credential_type_id: 'N', course_id: 'nto', alt_course_id: 'netplus' }, { credential_type_id: 'N', course_id: 'nto', alt_course_id: 'ccna' }], coverage: [] };
+    const r = evaluate(d, { courses: ['netplus', 'ccna'], designations: [] }).N;
+    expect(r.core[0].satisfied_by).toBe('ccna'); // the 2-hour course fills the slot, leaving Network+'s 60 hours
+    expect(r).toMatchObject({ electivesHours: 60, met: true });
+  });
+
+  it('an AVIXA credential that meets a whole credential grants it, prerequisite still applies', () => {
+    const d = { ...defs, grants: [{ designation_id: 'CTS', credential_type_id: 'B' }, { designation_id: 'ANP', credential_type_id: 'N' }] };
+    const go = (c, ds) => evaluate(d, { courses: c, designations: ds });
+    expect(go([], ['CTS']).B).toMatchObject({ met: true, granted_by: 'CTS', coreMet: 1 }); // CTS also covers CTS 1 course-by-course
+    expect(go([], ['ANP']).N).toMatchObject({ requirementsMet: true, granted_by: 'ANP', prerequisiteMet: false, met: false });
+    expect(go([], ['ANP', 'CTS']).N.met).toBe(true);
+    expect(go(['cts1', 'dante1', 'e1', 'e2'], ['ANP']).N.met).toBe(true);
+    expect(go([], []).B.granted_by).toBeNull();
+  });
 });

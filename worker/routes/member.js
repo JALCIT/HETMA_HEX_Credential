@@ -1,6 +1,6 @@
 // Member routes: who am I, my progress on each credential, uploads and viewing certificate files.
 import { json, fail, now, today, uuid, isUuid, isDate, str, notFound } from '../lib/util.js';
-import { recompute, recomputeOne, defsStatements, defsFrom } from '../lib/credential.js';
+import { recompute, recomputeOne, defsStatements, defsFrom, DEFS_COUNT } from '../lib/credential.js';
 import { evaluate } from '../lib/rules.js';
 import { syncBadge } from '../lib/mighty.js';
 import { rateLimited } from '../lib/ratelimit.js';
@@ -25,7 +25,7 @@ export async function me(req, env, ctx, user) {
                   from submissions where user_id = ? order by submitted_at desc`).bind(user.id),
   ]);
   const defs = defsFrom(res);
-  const [mine, courses, designations, subs] = res.slice(4).map(x => x.results);
+  const [mine, courses, designations, subs] = res.slice(DEFS_COUNT).map(x => x.results);
   const on = today();
   const live = subs.filter(s => s.status === 'active' && (!s.expires_on || s.expires_on >= on));
   const results = evaluate(defs, { courses: live.filter(s => s.course_id).map(s => s.course_id), designations: live.filter(s => s.designation_id).map(s => s.designation_id) });
@@ -35,12 +35,12 @@ export async function me(req, env, ctx, user) {
     profile: { id: user.id, full_name: user.full_name, membership_tier: user.membership_tier, upload_blocked: user.upload_blocked, mighty_member_id: user.mighty_member_id },
     role: user.role,
     credentials: defs.types.map(t => ({
-      id: t.id, key: t.key, name: t.name, description: t.description, prerequisite_id: t.prerequisite_id,
+      id: t.id, key: t.key, name: t.name, description: t.description, prerequisite_id: t.prerequisite_id, electives_hours: t.electives_hours,
       status: status[t.id]?.status || 'none', slug: status[t.id]?.slug || null, earned_at: status[t.id]?.earned_at || null,
       progress: results[t.id],
     })),
     courses,
-    designations: designations.map(d => ({ ...d, covers: defs.coverage.filter(c => c.designation_id === d.id).map(c => c.course_id) })),
+    designations: designations.map(d => ({ ...d, covers: defs.coverage.filter(c => c.designation_id === d.id).map(c => c.course_id), grants: defs.grants.filter(g => g.designation_id === d.id).map(g => g.credential_type_id) })),
     submissions: subs,
   });
 }

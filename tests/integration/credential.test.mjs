@@ -6,8 +6,10 @@ beforeAll(async () => { P = await program(); });
 // Runs the hourly job until no Mighty badge is waiting (it updates a few per run).
 async function drainBadges() {
   for (let i = 0; i < 60; i++) {
-    const [{ n }] = await sql(`select count(*) as n from member_credentials mc join credential_types t on t.id = mc.credential_type_id
-                                where t.badge_id is not null and (mc.badge_desired <> mc.badge_awarded or mc.badge_error is not null)`);
+    const [{ n }] = await sql(`select (select count(*) from member_credentials mc join credential_types t on t.id = mc.credential_type_id
+                                        where t.badge_id is not null and (mc.badge_desired <> mc.badge_awarded or mc.badge_error is not null))
+                                    + (select count(*) from member_designations md join designations d on d.id = md.designation_id
+                                        where d.badge_id is not null and (md.badge_desired <> md.badge_awarded or md.badge_error is not null)) as n`);
     if (!n) return;
     await runHourlyJob();
   }
@@ -49,34 +51,87 @@ describe('uploads (honor system)', () => {
     expect(await sql('select 1 from submissions where user_id = ?', [m.id])).toHaveLength(0);
   });
 
-  it('earns HEx Basic once every core course and enough electives are uploaded, and adds its Mighty badge', async () => {
+  it('earns HEx Basic once every core course and 12 elective hours are uploaded, and adds its Mighty badge', async () => {
     const m = await member();
-    const core = basicCore();
-    for (const c of core) await m.upload(c);
+    for (const c of basicCore()) await m.upload(c);
     expect(await credOf(m.id, 'basic')).toBeUndefined(); // electives still missing
-    const el = P.electives('basic');
-    for (const c of el.slice(0, P.types.basic.electives_required - 1)) expect((await m.upload(c)).data).toMatchObject({ ok: true, earned: [] });
-    const last = (await m.upload(el[P.types.basic.electives_required - 1])).data;
+    expect(P.types.basic.electives_hours).toBe(12);
+    const legrand = P.course('Legrand University – Audio Visual Campus'); // no hours set: adds nothing
+    for (const c of [P.course('Math Basics'), P.course('Pro Audio Learning Path – Level 1'), P.course('HDBaseT Master Program'), legrand]) {
+      expect((await m.upload(c)).data).toMatchObject({ ok: true, earned: [] }); // 3 + 4.5 + 4 = 11.5 hours
+    }
+    const basic = (await m.get('/api/me')).data.credentials.find(c => c.key === 'basic').progress;
+    expect(basic).toMatchObject({ electivesHours: 11.5, electivesHoursRequired: 12, met: false });
+    expect(basic.electives.find(e => e.course_id === legrand)).toMatchObject({ counted: true, hours: null });
+    const last = (await m.upload(P.course('AV Fundamentals'))).data; // + 1 hour
     expect(last).toMatchObject({ ok: true, earned: ['basic'] });
     expect(last.badge).toEqual({ ok: true }); // members don't see Mighty's internals
     expect(await credOf(m.id, 'basic')).toMatchObject({ status: 'active', slug: expect.stringMatching(/^[0-9a-f]{24}$/), badge_awarded: 1 });
     expect(await badges(m)).toEqual([BASIC_BADGE]);
   });
 
-  it('an AVIXA credential covers the courses mapped to it', async () => {
+  it('a current CTS, CTS-D or CTS-I meets all of HEx Basic; it ends when the proof expires', async () => {
+    for (const code of ['CTS', 'CTS-D', 'CTS-I']) {
+      const m = await member();
+      const r = (await m.upload({ designation_id: P.designation(code) }, { expires_on: '2029-06-30' })).data;
+      expect(r).toMatchObject({ ok: true, earned: ['basic'] });
+      const basic = (await m.get('/api/me')).data.credentials.find(c => c.key === 'basic');
+      expect(basic).toMatchObject({ status: 'active', progress: { granted_by: P.designation(code), met: true } });
+      const page = (await anon().get(`/api/public/credentials/${(await credOf(m.id, 'basic')).slug}`)).data;
+      expect(page).toMatchObject({ status: 'active', met_by: expect.stringContaining(`AVIXA ${code}`) });
+      if (code === 'CTS') {
+        await sql("update submissions set completion_date = '2020-01-01', expires_on = '2021-01-01' where user_id = ? and designation_id is not null", [m.id]);
+        await m.get('/api/me');
+        expect((await credOf(m.id, 'basic')).status).toBe('inactive');
+      }
+    }
+  });
+
+  it('ANP meets all of HEx Networking, once the member has HEx Basic', async () => {
     const m = await member();
-    const cts1 = P.course('CTS 1: AV Technology'), quick = P.course('Quick Start: Onboarding the AV Industry');
-    expect((await m.upload({ designation_id: P.designation('CTS') }, { expires_on: '2029-06-30' })).data).toMatchObject({ ok: true });
-    const r = await complete(m, 'basic', P, { skip: [cts1, quick] });
-    expect(r).toMatchObject({ earned: ['basic'] });
-    const me = (await m.get('/api/me')).data;
-    const basic = me.credentials.find(c => c.key === 'basic');
-    expect(basic.progress.core.find(x => x.course_id === cts1)).toMatchObject({ met: true, via: 'designation', designation_id: P.designation('CTS') });
-    expect(me.designations.find(d => d.code === 'CTS').covers).toEqual(expect.arrayContaining([cts1, quick]));
-    // When the AVIXA credential expires, the courses it covered stop counting.
-    await sql("update submissions set completion_date = '2020-01-01', expires_on = '2021-01-01' where user_id = ? and designation_id is not null", [m.id]);
-    await m.get('/api/me');
-    expect((await credOf(m.id, 'basic')).status).toBe('inactive');
+    expect((await m.upload({ designation_id: P.designation('ANP') }, { expires_on: '2029-06-30' })).data).toMatchObject({ ok: true, earned: [] });
+    const net = (await m.get('/api/me')).data.credentials.find(c => c.key === 'networking').progress;
+    expect(net).toMatchObject({ granted_by: P.designation('ANP'), requirementsMet: true, prerequisiteMet: false, met: false });
+    expect((await m.upload({ designation_id: P.designation('CTS') }, { expires_on: '2029-06-30' })).data.earned.sort()).toEqual(['basic', 'networking']);
+  });
+
+  it('AVIXA credentials put their own Mighty badge on the profile while the proof is current', async () => {
+    const sup = await newAdmin('super_admin'), admin = await newAdmin('admin');
+    const anp = P.designation('ANP');
+    expect((await admin.put(`/api/admin/designations/${anp}`, { badge_id: '515151' })).status).toBe(403);
+    expect((await sup.put(`/api/admin/designations/${anp}`, { badge_id: 'x' })).data).toMatchObject({ error: 'invalid' });
+    expect((await sup.put(`/api/admin/designations/${anp}`, { badge_id: '515151' })).data).toMatchObject({ ok: true });
+    try {
+      const m = await member();
+      const { submission_id } = (await m.upload({ designation_id: anp }, { expires_on: '2029-06-30' })).data;
+      await drainBadges();
+      expect(await badges(m)).toEqual([515151]);
+      expect((await sup.post(`/api/admin/uploads/${submission_id}/revoke`, { reason: 'Not on AVIXA’s register.' })).data).toMatchObject({ ok: true });
+      await drainBadges();
+      expect(await badges(m)).toEqual([]);
+      const log = (await sql("select action, details from audit_log where target_user = ? and action like 'badge_%' order by id", [m.id])).map(l => [l.action, JSON.parse(l.details).credential]);
+      expect(log).toEqual([['badge_added', 'avixa:ANP'], ['badge_removed', 'avixa:ANP']]);
+    } finally {
+      await sup.put(`/api/admin/designations/${anp}`, { badge_id: null });
+    }
+  });
+
+  it('admins choose which HEx credentials an AVIXA credential meets; audited; everyone re-checked', async () => {
+    const admin = await newAdmin();
+    const ctsd = P.designation('CTS-D');
+    const m = await member();
+    await m.upload({ designation_id: ctsd }, { expires_on: '2029-06-30' });
+    expect(await credOf(m.id, 'audio')).toBeUndefined();
+    try {
+      const r = (await admin.put(`/api/admin/designations/${ctsd}`, { grants: [P.types.basic.id, P.types.audio.id, uuid()] })).data;
+      expect(r).toMatchObject({ ok: true, recheck: { changed: expect.any(Number) } });
+      expect((await credOf(m.id, 'audio')).status).toBe('active');
+      expect((await sql("select count(*) as n from audit_log where action = 'set_avixa_grants' and actor = ?", [admin.id]))[0].n).toBe(1);
+    } finally {
+      await admin.put(`/api/admin/designations/${ctsd}`, { grants: [P.types.basic.id] });
+    }
+    expect((await credOf(m.id, 'audio')).status).toBe('inactive');
+    expect((await m.put(`/api/admin/designations/${ctsd}`, { grants: [] })).status).toBe(403);
   });
 
   it('HEx Networking and Audio need HEx Basic first, and shared courses count toward both', async () => {
@@ -100,19 +155,20 @@ describe('uploads (honor system)', () => {
     expect(me.credentials.every(c => c.status === 'inactive')).toBe(true);
   });
 
-  it('a course accepted instead of a core course fills it, but doesn’t also count as an elective', async () => {
+  it('a course accepted instead of a core course fills it, but doesn’t also count toward elective hours', async () => {
     const m = await member();
     await complete(m, 'basic', P);
     const nto = P.course('Networking Technology Online'), netplus = P.course('Network+ (N10-009)');
-    await complete(m, 'networking', P, { skip: [nto, ...P.electives('networking')] });
+    for (const c of P.core('networking').filter(c => c !== nto)) await m.upload(c);
     await m.upload(netplus); // fills the NTO requirement (accepted instead) …
-    const el = P.electives('networking').filter(c => c !== netplus).slice(0, P.types.networking.electives_required - 1);
-    for (const c of el) await m.upload(c);
     let net = (await m.get('/api/me')).data.credentials.find(c => c.key === 'networking').progress;
     expect(net.core.find(c => c.course_id === nto)).toMatchObject({ met: true, satisfied_by: netplus });
-    expect(net).toMatchObject({ electivesCounted: P.types.networking.electives_required - 1, met: false }); // … so it isn't an elective too
-    await m.upload(nto); // now NTO fills its own slot and Network+ is free to count as an elective
+    expect(net.electives.find(e => e.course_id === netplus)).toMatchObject({ done: true, counted: false }); // … so its 60 hours aren't electives too
+    expect(net.electivesHours).toBeLessThan(12);
+    expect(net.met).toBe(false);
+    await m.upload(nto); // now NTO fills its own slot and Network+ counts as 60 elective hours
     net = (await m.get('/api/me')).data.credentials.find(c => c.key === 'networking').progress;
+    expect(net.electives.find(e => e.course_id === netplus)).toMatchObject({ counted: true, hours: 60 });
     expect(net.met).toBe(true);
     expect((await credOf(m.id, 'networking')).status).toBe('active');
   });
@@ -174,7 +230,7 @@ describe('public credential page', () => {
     const page = (await anon().get(`/api/public/credentials/${slug}`)).data;
     expect(page).toMatchObject({ found: true, status: 'active', credential: 'HEx Basic', name: expect.stringMatching(/^Test Member/) });
     expect(page.core).toHaveLength(basicCore().length);
-    expect(page.electives).toHaveLength(P.types.basic.electives_required);
+    expect(page.electives.length).toBeGreaterThan(0);
     expect(JSON.stringify(page)).not.toMatch(/file|mighty_member_id|email|reason|user_id|notes/);
   });
   it('unknown or malformed slugs return not found', async () => {
@@ -314,8 +370,9 @@ describe('managing credentials and courses', () => {
   it('editing a credential: validated, prerequisite loops refused, badge ID for super admins only', async () => {
     const admin = await newAdmin('admin'), sup = await newAdmin('super_admin');
     const b = P.types.basic, n = P.types.networking;
-    const base = t => ({ name: t.name, description: t.description, electives_required: t.electives_required, prerequisite_id: t.prerequisite_id, badge_id: t.badge_id });
+    const base = t => ({ name: t.name, description: t.description, electives_required: t.electives_required, electives_hours: t.electives_hours, prerequisite_id: t.prerequisite_id, badge_id: t.badge_id });
     expect((await admin.put(`/api/admin/credential-types/${b.id}`, { ...base(b), electives_required: -1 })).data).toMatchObject({ error: 'invalid' });
+    expect((await admin.put(`/api/admin/credential-types/${b.id}`, { ...base(b), electives_hours: 'lots' })).data).toMatchObject({ error: 'invalid' });
     expect((await admin.put(`/api/admin/credential-types/${b.id}`, { ...base(b), prerequisite_id: n.id })).data).toMatchObject({ error: 'invalid' }); // Networking already needs Basic
     expect((await admin.put(`/api/admin/credential-types/${n.id}`, { ...base(n), badge_id: '123' })).status).toBe(403);
     expect((await sup.put(`/api/admin/credential-types/${n.id}`, { ...base(n), badge_id: 'abc' })).data).toMatchObject({ error: 'invalid' });
@@ -331,13 +388,13 @@ describe('managing credentials and courses', () => {
     expect(await credOf(m.id, 'networking')).toMatchObject({ status: 'active' });
     expect(await badges(m)).toEqual([BASIC_BADGE]); // Networking has no badge yet
     const n = P.types.networking;
-    const r = (await sup.put(`/api/admin/credential-types/${n.id}`, { name: n.name, description: n.description, electives_required: n.electives_required, prerequisite_id: n.prerequisite_id, badge_id: '424242' })).data;
+    const r = (await sup.put(`/api/admin/credential-types/${n.id}`, { name: n.name, description: n.description, electives_required: n.electives_required, electives_hours: n.electives_hours, prerequisite_id: n.prerequisite_id, badge_id: '424242' })).data;
     try {
       expect(r).toMatchObject({ ok: true });
       await drainBadges();
       expect((await badges(m)).sort()).toEqual([424242, BASIC_BADGE].sort());
     } finally {
-      await sup.put(`/api/admin/credential-types/${n.id}`, { name: n.name, description: n.description, electives_required: n.electives_required, prerequisite_id: n.prerequisite_id, badge_id: null });
+      await sup.put(`/api/admin/credential-types/${n.id}`, { name: n.name, description: n.description, electives_required: n.electives_required, electives_hours: n.electives_hours, prerequisite_id: n.prerequisite_id, badge_id: null });
     }
   });
 
