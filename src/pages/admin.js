@@ -7,10 +7,10 @@ import { openFile } from '../lib/open.js';
 import { fmtDate, badgeSrc, avixaBadgeSrc } from '../lib/credential.js';
 
 const TABS = [
-  ['uploads', 'Uploads'], ['members', 'Members'], ['credentials', 'Credentials'], ['courses', 'Courses & providers'], ['team', 'Team'], ['audit', 'Audit log'],
+  ['uploads', 'Uploads'], ['members', 'Members'], ['credentials', 'Credentials'], ['courses', 'Courses & providers'], ['suggestions', 'Suggestions'], ['team', 'Team'], ['audit', 'Audit log'],
 ];
 const TIER = { higher_ed: 'Higher Ed Hub', general: 'General', none: '—' };
-const state = { filter: 'unverified', search: '', memberSearch: '', courseSearch: '' };
+const state = { filter: 'unverified', search: '', memberSearch: '', courseSearch: '', suggestFilter: 'new' };
 let me = null;
 
 export async function renderAdmin(session, tab) {
@@ -24,7 +24,7 @@ export async function renderAdmin(session, tab) {
     <section id="tab" class="tab-body"><p class="loading">Loading…</p></section>`, { user, role: me.role, wide: true });
   const body = main.querySelector('#tab');
   try {
-    await ({ uploads, members, credentials, courses, team, audit })[tab](body);
+    await ({ uploads, members, credentials, courses, suggestions, team, audit })[tab](body);
   } catch (e) { body.innerHTML = `<div class="notice error">${esc(e.message)}</div>`; }
 }
 
@@ -460,21 +460,23 @@ async function courses(body) {
   body.querySelectorAll('[data-prov]').forEach(b => b.addEventListener('click', () => editProvider(p.providers.find(x => x.id === b.dataset.prov), reload)));
 }
 
-function editCourse(c, p, ix, after) {
+function editCourse(c, p, ix, after, prefill = null) {
   const sup = me.role === 'super_admin';
-  const roleIn = t => p.links.find(l => l.credential_type_id === t && l.course_id === c?.id)?.role || '';
+  const roleIn = t => prefill ? prefill.roles?.[t] || '' : p.links.find(l => l.credential_type_id === t && l.course_id === c?.id)?.role || '';
+  const pre = prefill || {};
+  const provMatch = pre.provider ? p.providers.find(x => x.name.toLowerCase() === pre.provider.toLowerCase())?.id : null;
   const covered = new Set(c ? p.coverage.filter(x => x.course_id === c.id).map(x => x.designation_id) : []);
   const implied = new Set(c ? (p.implies || []).filter(x => x.course_id === c.id).map(x => x.implied_course_id) : []);
   const impliable = p.courses.filter(x => x.id !== c?.id && (x.is_active || implied.has(x.id)));
-  const m = openModal(c ? `Edit ${c.name}` : 'Add course', '', `
+  const m = openModal(c ? `Edit ${c.name}` : 'Add course', prefill ? `From ${pre.member}’s suggestion${pre.provider && !provMatch ? `. They named the provider “${pre.provider}”: if it isn’t in the list, cancel, add it under Providers, then come back.` : '.'}` : '', `
     <form id="co-form" class="form" novalidate>
-      <label for="co-name">Course name</label><input id="co-name" name="name" maxlength="200" required value="${esc(c?.name || '')}">
-      <label for="co-prov">Provider</label><select id="co-prov" name="provider">${p.providers.map(x => `<option value="${esc(x.id)}" ${x.id === c?.provider_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
+      <label for="co-name">Course name</label><input id="co-name" name="name" maxlength="200" required value="${esc(c?.name || pre.name || '')}">
+      <label for="co-prov">Provider</label><select id="co-prov" name="provider">${p.providers.map(x => `<option value="${esc(x.id)}" ${x.id === (c?.provider_id || provMatch) ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
       <div class="row2">
-        <div><label for="co-url">Link (optional)</label><input id="co-url" name="url" type="url" placeholder="https://" value="${esc(c?.url || '')}"></div>
+        <div><label for="co-url">Link (optional)</label><input id="co-url" name="url" type="url" placeholder="https://" value="${esc(c?.url || pre.url || '')}"></div>
         <div><label for="co-hours">Planning hours (optional)</label><input id="co-hours" name="hours" type="number" min="0" max="1000" step="0.25" value="${esc(c?.hours ?? '')}"></div>
       </div>
-      <label for="co-notes">Staff notes (not shown to members)</label><textarea id="co-notes" name="notes" maxlength="1000">${esc(c?.notes || '')}</textarea>
+      <label for="co-notes">Staff notes (not shown to members)</label><textarea id="co-notes" name="notes" maxlength="1000">${esc(c?.notes || pre.notes || '')}</textarea>
       ${c ? `<label class="check"><input type="checkbox" name="active" ${c.is_active ? 'checked' : ''}> Active (members can upload certificates for it)</label>` : ''}
       <fieldset><legend>Where it counts</legend><div class="role-grid">
         ${p.types.map(t => `<label for="co-role-${esc(t.key)}">${esc(t.name)}</label><select id="co-role-${esc(t.key)}" data-type="${esc(t.id)}">
@@ -512,6 +514,7 @@ function editCourse(c, p, ix, after) {
         covered_by: [...form.querySelectorAll('input[name=cover]:checked')].map(i => i.value),
         implies: [...form.querySelectorAll('input[name=implies]:checked')].map(i => i.value),
       };
+      if (prefill?.suggestion_id) values.suggestion_id = prefill.suggestion_id;
       if (c) values.is_active = form.active.checked;
       try {
         const r = c ? await admin.updateCourse(c.id, values) : await admin.createCourse(values);
@@ -571,6 +574,70 @@ function editProvider(p, after) {
   });
 }
 
+// ---------------------------------------------------------------- suggestions
+const SUGGEST_STATUS = { new: ['uploaded', 'New'], added: ['verified', 'Added'], declined: ['none', 'Not added'] };
+async function suggestions(body) {
+  const [r, p] = await Promise.all([admin.suggestions(state.suggestFilter), admin.program()]);
+  const ix = indexProgram(p);
+  const typeName = id => p.types.find(t => t.id === id)?.name;
+  body.innerHTML = `
+    <div class="toolbar"><div class="seg" role="group" aria-label="Filter suggestions">
+      ${[['new', 'New'], ['added', 'Added'], ['declined', 'Not added'], ['all', 'All']].map(([k, l]) => `<button type="button" data-sf="${k}" aria-pressed="${state.suggestFilter === k}">${l}${k !== 'all' && r.counts[k] ? ` (${r.counts[k]})` : ''}</button>`).join('')}
+    </div></div>
+    <p class="fine">Courses members think should count. <b>Add course</b> opens the course form filled in from the suggestion; <b>Not adding</b> lets you leave a note the member sees.</p>
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th>Course</th><th>Suggested for</th><th>Member</th><th>Status</th><th></th></tr></thead>
+      <tbody>${r.rows.map(x => { const link = safeUrl(x.url); const [cls, label] = SUGGEST_STATUS[x.status]; return `<tr>
+        <td><b>${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name)}</b>
+          <div class="fine">${esc([x.provider, x.cost ? `Cost: ${x.cost}` : ''].filter(Boolean).join(' · ') || x.url)}</div>
+          ${x.notes ? `<div class="fine">“${esc(x.notes)}”</div>` : ''}</td>
+        <td class="fine">${esc(typeName(x.credential_type_id) || 'Not sure')} · ${esc(x.role || 'not sure')}</td>
+        <td>${esc(x.full_name || 'Member')}<div class="fine">${fmtDate(x.created_at)}</div></td>
+        <td>${pill(cls, label)}${x.status === 'added' && x.course_name ? `<div class="fine">as ${esc(x.course_name)}</div>` : ''}
+          ${x.status === 'declined' && x.review_note ? `<div class="fine">“${esc(x.review_note)}”</div>` : ''}
+          ${x.reviewer_name && x.status !== 'new' ? `<div class="fine">by ${esc(x.reviewer_name)}</div>` : ''}</td>
+        <td class="nowrap">${x.status === 'new' ? `<button class="btn small primary" type="button" data-sg-add="${esc(x.id)}">Add course</button> <button class="btn small" type="button" data-sg-decline="${esc(x.id)}">Not adding</button>`
+          : x.status === 'declined' ? `<button class="btn small ghost" type="button" data-sg-reopen="${esc(x.id)}">Reopen</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="5" class="fine">No suggestions here.</td></tr>'}</tbody></table></div>`;
+  const reload = () => suggestions(body);
+  const row = id => r.rows.find(x => x.id === id);
+  body.querySelectorAll('[data-sf]').forEach(b => b.addEventListener('click', () => { state.suggestFilter = b.dataset.sf; reload(); }));
+  body.querySelectorAll('[data-sg-add]').forEach(b => b.addEventListener('click', () => {
+    const x = row(b.dataset.sgAdd);
+    editCourse(null, p, ix, reload, {
+      suggestion_id: x.id, member: x.full_name || 'a member', name: x.name, provider: x.provider,
+      url: /^https:\/\//i.test(x.url) ? x.url : '',
+      notes: [`Suggested by ${x.full_name || 'a member'}.`, x.cost ? `Cost: ${x.cost}.` : '', x.notes ? `“${x.notes}”` : ''].filter(Boolean).join(' ').slice(0, 1000),
+      roles: x.credential_type_id && x.role ? { [x.credential_type_id]: x.role } : {},
+    });
+  }));
+  body.querySelectorAll('[data-sg-reopen]').forEach(b => b.addEventListener('click', () => busy(b, async () => {
+    const res = await admin.reviewSuggestion(b.dataset.sgReopen, 'new');
+    if (!res.ok) return toast(res.message, 'error');
+    toast('Reopened.'); reload();
+  })));
+  body.querySelectorAll('[data-sg-decline]').forEach(b => b.addEventListener('click', () => {
+    const x = row(b.dataset.sgDecline);
+    const m = openModal(`Not adding ${x.name}`, `${x.full_name || 'The member'} will see “Not added” and your note on their page.`, `
+      <form id="sd-form" class="form" novalidate>
+        <label for="sd-note">Note to the member (optional)</label><textarea id="sd-note" name="note" maxlength="500" placeholder="e.g. Thanks! It overlaps with Dante Level 2, which already counts."></textarea>
+        <p class="form-error" id="sd-error" hidden></p>
+        <div class="actions"><button type="button" class="btn ghost" data-cancel>Cancel</button><button type="submit" class="btn primary">Mark not added</button></div>
+      </form>`);
+    const form = m.querySelector('#sd-form');
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      busy(form.querySelector('button[type=submit]'), async () => {
+        const el = form.querySelector('#sd-error');
+        try {
+          const res = await admin.reviewSuggestion(x.id, 'declined', form.note.value.trim());
+          if (!res.ok) { el.textContent = res.message; el.hidden = false; return; }
+          closeModal(); toast('Marked not added.'); reload();
+        } catch (err) { el.textContent = err.message; el.hidden = false; }
+      });
+    });
+  }));
+}
+
 // ---------------------------------------------------------------- team
 async function team(body) {
   const staff = (await admin.members({ search: '', limit: 200 })).rows.filter(x => x.staff_role);
@@ -617,6 +684,7 @@ const ACTION = {
   add_coverage: 'AVIXA coverage added', remove_coverage: 'AVIXA coverage removed',
   add_implies: '“Also counts as” added', remove_implies: '“Also counts as” removed',
   set_avixa_grants: 'Changed what an AVIXA credential meets', update_designations: 'Changed an AVIXA badge',
+  review_suggestion: 'Reviewed a course suggestion',
   insert_providers: 'Added a provider', update_providers: 'Edited a provider', delete_providers: 'Deleted a provider',
 };
 async function audit(body) {
@@ -642,6 +710,7 @@ async function audit(body) {
       case 'add_coverage': case 'remove_coverage': return esc(`${desigCode(d.designation_id)} · ${courseName(d.course_id)}`);
       case 'add_implies': case 'remove_implies': return esc(`${courseName(d.course_id)} → ${courseName(d.implied_course_id)}`);
       case 'update_credential_types': case 'update_courses': case 'update_providers': return esc(`${d.name ? `${d.name}: ` : ''}${changed(d)}`);
+      case 'review_suggestion': return esc(`${d.name}: ${({ added: 'added', declined: 'not added', new: 'reopened' })[d.status] || d.status}${d.note ? ` (“${d.note}”)` : ''}`);
       case 'set_role': return `${esc(d.from || 'none')} → ${esc(d.to || 'none')}`;
       default: return typeof d.name === 'string' ? esc(d.name) : d.reason ? `“${esc(d.reason)}”` : '';
     }

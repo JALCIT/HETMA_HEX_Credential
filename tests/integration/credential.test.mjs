@@ -509,6 +509,53 @@ describe('managing credentials and courses', () => {
   });
 });
 
+describe('course suggestions', () => {
+  it('members suggest a course; it is validated, rate limited and shows on their page', async () => {
+    const m = await member();
+    const good = { name: `Biamp Tesira Level 1 ${uuid()}`, url: 'https://training.biamp.com/tesira-1', provider: 'Biamp', cost: 'Free',
+      credential_type_id: P.types.audio.id, role: 'elective', notes: 'Common DSP on campuses.' };
+    expect((await m.post('/api/suggestions', { ...good, name: '' })).data).toMatchObject({ error: 'invalid' });
+    expect((await m.post('/api/suggestions', { ...good, url: 'javascript:alert(1)' })).data).toMatchObject({ error: 'invalid' });
+    expect((await m.post('/api/suggestions', { ...good, credential_type_id: uuid() })).data).toMatchObject({ error: 'invalid' });
+    expect((await anon().post('/api/suggestions', good)).status).toBe(401);
+    const r = (await m.post('/api/suggestions', { ...good, role: 'bogus', credential_type_id: null })).data;
+    expect(r).toMatchObject({ ok: true });
+    expect((await sql('select role, credential_type_id, status from course_suggestions where id = ?', [r.id]))[0]).toEqual({ role: null, credential_type_id: null, status: 'new' });
+    expect((await m.get('/api/me')).data.suggestions).toEqual([expect.objectContaining({ id: r.id, status: 'new', name: good.name })]);
+    for (let i = 0; i < 9; i++) await m.post('/api/suggestions', good);
+    expect((await m.post('/api/suggestions', good)).data).toMatchObject({ error: 'rate_limited' });
+    expect((await (await member()).get('/api/me')).data.suggestions).toEqual([]); // only your own
+  });
+
+  it('admins add a suggested course (linked and marked added) or decline it with a note the member sees; audited; members can’t review', async () => {
+    const m = await member(), admin = await newAdmin();
+    const a = (await m.post('/api/suggestions', { name: `Suggested ${uuid()}`, url: 'https://example.org/a', credential_type_id: P.types.audio.id, role: 'elective' })).data.id;
+    const b = (await m.post('/api/suggestions', { name: `Suggested ${uuid()}`, url: 'http://example.org/b' })).data.id;
+    expect((await m.get('/api/admin/suggestions')).status).toBe(403);
+    expect((await m.post(`/api/admin/suggestions/${b}/review`, { status: 'declined' })).status).toBe(403);
+    const list = (await admin.get('/api/admin/suggestions?status=new')).data;
+    expect(list.rows.map(x => x.id)).toEqual(expect.arrayContaining([a, b]));
+    expect(list.counts.new).toBeGreaterThanOrEqual(2);
+    // Add: the course is created and the suggestion linked to it.
+    const provider = (await sql('select id from providers limit 1'))[0].id;
+    const c = (await admin.post('/api/admin/courses', { name: `Added ${uuid()}`, provider_id: provider, url: 'https://example.org/a', hours: 2,
+      roles: { [P.types.audio.id]: 'elective' }, suggestion_id: a })).data;
+    expect(c).toMatchObject({ ok: true });
+    expect((await sql('select status, course_id, reviewed_by from course_suggestions where id = ?', [a]))[0]).toEqual({ status: 'added', course_id: c.id, reviewed_by: admin.id });
+    // Decline with a note, then reopen.
+    expect((await admin.post(`/api/admin/suggestions/${b}/review`, { status: 'added' })).data).toMatchObject({ error: 'invalid' });
+    expect((await admin.post(`/api/admin/suggestions/${uuid()}/review`, { status: 'declined' })).data).toMatchObject({ error: 'not_found' });
+    expect((await admin.post(`/api/admin/suggestions/${b}/review`, { status: 'declined', note: 'Already covered by Dante Level 2.' })).data).toMatchObject({ ok: true });
+    const mine = (await m.get('/api/me')).data.suggestions;
+    expect(mine.find(x => x.id === b)).toMatchObject({ status: 'declined', review_note: 'Already covered by Dante Level 2.' });
+    expect(mine.find(x => x.id === a)).toMatchObject({ status: 'added' });
+    expect((await admin.post(`/api/admin/suggestions/${b}/review`, { status: 'new' })).data).toMatchObject({ ok: true });
+    expect((await sql('select status, review_note from course_suggestions where id = ?', [b]))[0]).toEqual({ status: 'new', review_note: null });
+    const log = await sql("select target_id, details from audit_log where actor = ? and action = 'review_suggestion' order by id", [admin.id]);
+    expect(log.map(l => [l.target_id, JSON.parse(l.details).status])).toEqual([[a, 'added'], [b, 'declined'], [b, 'new']]);
+  });
+});
+
 describe('audit log', () => {
   it('lists the latest staff actions with names, for staff only', async () => {
     const admin = await newAdmin();

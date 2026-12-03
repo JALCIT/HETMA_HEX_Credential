@@ -18,6 +18,7 @@ const ROUTES = [
   ['GET', '/api/me', member.me, 'user'],
   ['PUT', '/api/uploads', member.upload, 'user'],
   ['GET', '/api/files/:id', member.file, 'user'],
+  ['POST', '/api/suggestions', member.suggestCourse, 'user'],
   ['GET', '/api/public/credentials/:slug', pub.publicCredential, 'public'],
   ['GET', '/api/admin/uploads', admin.listUploads, 'staff'],
   ['GET', '/api/admin/uploads/random', admin.randomUpload, 'staff'],
@@ -41,6 +42,8 @@ const ROUTES = [
   ['PUT', '/api/admin/providers/:id', admin.updateProvider, 'staff'],
   ['DELETE', '/api/admin/providers/:id', admin.deleteProvider, 'staff'],
   ['GET', '/api/admin/audit', admin.listAudit, 'staff'],
+  ['GET', '/api/admin/suggestions', admin.listSuggestions, 'staff'],
+  ['POST', '/api/admin/suggestions/:id/review', admin.reviewSuggestion, 'staff'],
 ].map(([method, pattern, handler, access]) => {
   const keys = [];
   const re = new RegExp(`^${pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; })}$`);

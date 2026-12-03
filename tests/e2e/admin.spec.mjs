@@ -145,3 +145,40 @@ test('an admin sets what a course also counts as (Q-SYS Level Two counts Level O
   await expect(row).not.toContainText('Q-SYS Level Zero');
   await expect(row).toContainText('Also counts as: Q-SYS Level One');
 });
+
+test('a member suggests a missing course; an admin adds it from Suggestions and the member sees it was added', async ({ page, browser }) => {
+  const name = `Tesira Fundamentals ${Date.now()}`;
+  await signInAs(page, 1002);
+  await page.getByRole('button', { name: 'Suggest a course' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Course name').fill(name);
+  await dialog.getByLabel('Course website').fill('https://training.example.org/tesira');
+  await dialog.getByLabel('Provider (optional)').fill('Shure');
+  await dialog.getByLabel('Cost (optional)').fill('Free');
+  await dialog.getByLabel('Credential track').selectOption({ label: 'HEx Audio' });
+  await dialog.getByLabel('Core or elective?').selectOption('elective');
+  await dialog.getByRole('button', { name: 'Send suggestion' }).click();
+  await expect(page.getByText('Thanks! HETMA will review your suggestion.')).toBeVisible();
+  const mine = page.locator('.suggest li', { hasText: name });
+  await expect(mine).toContainText('Under review');
+
+  const staff = await (await browser.newContext()).newPage();
+  await signInAs(staff, 1004);
+  await staff.goto('/#/admin/suggestions');
+  const row = staff.locator('tr', { hasText: name });
+  await expect(row).toContainText('HEx Audio · elective');
+  await row.getByRole('button', { name: 'Add course' }).click();
+  const form = staff.getByRole('dialog');
+  await expect(form.locator('#co-name')).toHaveValue(name);
+  await expect(form.locator('#co-prov option:checked')).toHaveText('Shure');
+  await expect(form.getByLabel('HEx Audio')).toHaveValue('elective');
+  await form.locator('#co-hours').fill('4');
+  await form.getByRole('button', { name: 'Add course', exact: true }).click();
+  await expect(staff.getByText(/Course added/)).toBeVisible();
+  await staff.getByRole('button', { name: /^Added/ }).click();
+  await expect(staff.locator('tr', { hasText: name })).toContainText(`as ${name}`);
+
+  await page.reload();
+  await expect(page.locator('.suggest li', { hasText: name })).toContainText('Added');
+  await expect(page.locator('#cred-audio')).toContainText(name);
+});

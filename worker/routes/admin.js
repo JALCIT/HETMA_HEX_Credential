@@ -360,7 +360,7 @@ async function courseExtras(env, user, courseId, body) {
   return stmts;
 }
 
-/** POST /api/admin/courses { name, provider_id, url, hours, notes, roles: { typeId: role }, covered_by: [designation ids], implies: [course ids] } */
+/** POST /api/admin/courses { name, provider_id, url, hours, notes, roles: { typeId: role }, covered_by: [designation ids], implies: [course ids], suggestion_id? } */
 export async function createCourse(req, env, ctx, user) {
   const body = await readJson(req);
   const { values, error } = await courseValues(env, body);
@@ -375,6 +375,13 @@ export async function createCourse(req, env, ctx, user) {
   } catch (e) { const d = dupCourse(e); if (d) return d; throw e; }
   const extra = await courseExtras(env, user, id, body);
   if (extra.length) await env.DB.batch(extra);
+  if (isUuid(body.suggestion_id)) {
+    // Added from a member's suggestion: mark it added and link the course.
+    await env.DB.batch([
+      env.DB.prepare(`update course_suggestions set status = 'added', course_id = ?, reviewed_by = ?, reviewed_at = ?, review_note = null where id = ? and status <> 'added'`).bind(id, user.id, t, body.suggestion_id),
+      auditStmt(env.DB, { actor: user.id, action: 'review_suggestion', targetType: 'course_suggestions', targetId: body.suggestion_id, details: { name: values.name, status: 'added', course_id: id } }),
+    ]);
+  }
   return json({ ok: true, id, recheck: extra.length ? await recheckEveryone(env) : null });
 }
 
@@ -525,4 +532,33 @@ export async function listAudit(req, env) {
       from audit_log l left join users a on a.id = l.actor left join users t on t.id = l.target_user
       order by l.id desc limit 150`).all()).results;
   return json({ ok: true, rows: rows.map(parseDetails) });
+}
+
+/** GET /api/admin/suggestions?status=new|added|declined|all — courses members suggested. */
+export async function listSuggestions(req, env) {
+  const status = new URL(req.url).searchParams.get('status') || 'new';
+  const rows = await env.DB.prepare(`select s.*, u.full_name, u.mighty_member_id, r.full_name as reviewer_name, c.name as course_name
+      from course_suggestions s join users u on u.id = s.user_id left join users r on r.id = s.reviewed_by left join courses c on c.id = s.course_id
+     where ?1 = 'all' or s.status = ?1 order by s.created_at desc limit 200`).bind(['new', 'added', 'declined'].includes(status) ? status : 'all').all();
+  const counts = await env.DB.prepare('select status, count(*) as n from course_suggestions group by status').all();
+  return json({ ok: true, rows: rows.results, counts: Object.fromEntries(counts.results.map(c => [c.status, c.n])) });
+}
+
+/** POST /api/admin/suggestions/:id/review { status: 'declined' | 'new', note? } — decline with a note the member sees, or reopen. (Adding happens by creating the course.) */
+export async function reviewSuggestion(req, env, ctx, user, { id }) {
+  const s = isUuid(id) ? await env.DB.prepare('select * from course_suggestions where id = ?').bind(id).first() : null;
+  if (!s) return fail('not_found', 'That suggestion no longer exists.');
+  const body = await readJson(req);
+  const status = body.status;
+  const note = str(body.note).trim() || null;
+  if (!['declined', 'new'].includes(status)) return fail('invalid', 'Choose decline or reopen.');
+  if (note && note.length > 500) return fail('invalid', 'Keep the note under 500 characters.');
+  const t = now();
+  await env.DB.batch([
+    status === 'new'
+      ? env.DB.prepare(`update course_suggestions set status = 'new', reviewed_by = null, reviewed_at = null, review_note = null where id = ?`).bind(id)
+      : env.DB.prepare(`update course_suggestions set status = 'declined', reviewed_by = ?, reviewed_at = ?, review_note = ? where id = ?`).bind(user.id, t, note, id),
+    auditStmt(env.DB, { actor: user.id, action: 'review_suggestion', targetUser: s.user_id, targetType: 'course_suggestions', targetId: id, details: { name: s.name, status, ...(note ? { note } : {}) } }),
+  ]);
+  return json({ ok: true });
 }

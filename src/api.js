@@ -39,6 +39,7 @@ export const startMightySignIn = (mode = 'signin') => location.assign(`/auth/sta
 
 // ---------------------------------------------------------------- member
 export const loadMe = () => get('/api/me');
+export const suggestCourse = values => post('/api/suggestions', values);
 
 /** Uploads the file and its details in one request. Returns the API's result. */
 export function submitCertificate(file, meta) {
@@ -75,4 +76,6 @@ export const admin = {
   updateProvider: (id, values) => put(`/api/admin/providers/${id}`, values),
   deleteProvider: id => del(`/api/admin/providers/${id}`),
   audit: () => get('/api/admin/audit').then(r => r.rows),
+  suggestions: status => get(`/api/admin/suggestions?${qs({ status })}`),
+  reviewSuggestion: (id, status, note) => post(`/api/admin/suggestions/${id}/review`, { status, note }),
 };

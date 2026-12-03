@@ -1,5 +1,5 @@
 // Member routes: who am I, my progress on each credential, uploads and viewing certificate files.
-import { json, fail, now, today, uuid, isUuid, isDate, str, notFound } from '../lib/util.js';
+import { json, fail, now, today, uuid, isUuid, isDate, str, notFound, readJson } from '../lib/util.js';
 import { recompute, recomputeOne, defsStatements, defsFrom, DEFS_COUNT } from '../lib/credential.js';
 import { evaluate } from '../lib/rules.js';
 import { syncBadge } from '../lib/mighty.js';
@@ -23,9 +23,10 @@ export async function me(req, env, ctx, user) {
     db.prepare(`select id, course_id, designation_id, completion_date, expires_on, file_name, file_type,
                        status, verified_at, revoked_at, revoke_reason, submitted_at
                   from submissions where user_id = ? order by submitted_at desc`).bind(user.id),
+    db.prepare(`select id, name, url, status, review_note, created_at from course_suggestions where user_id = ? order by created_at desc limit 20`).bind(user.id),
   ]);
   const defs = defsFrom(res);
-  const [mine, courses, designations, subs] = res.slice(DEFS_COUNT).map(x => x.results);
+  const [mine, courses, designations, subs, suggestions] = res.slice(DEFS_COUNT).map(x => x.results);
   const on = today();
   const live = subs.filter(s => s.status === 'active' && (!s.expires_on || s.expires_on >= on));
   const results = evaluate(defs, { courses: live.filter(s => s.course_id).map(s => s.course_id), designations: live.filter(s => s.designation_id).map(s => s.designation_id) });
@@ -42,6 +43,7 @@ export async function me(req, env, ctx, user) {
     courses,
     designations: designations.map(d => ({ ...d, covers: defs.coverage.filter(c => c.designation_id === d.id).map(c => c.course_id), grants: defs.grants.filter(g => g.designation_id === d.id).map(g => g.credential_type_id) })),
     submissions: subs,
+    suggestions,
   });
 }
 
@@ -123,3 +125,23 @@ export async function file(req, env, ctx, user, { id }) {
   });
 }
 
+
+/** POST /api/suggestions { name, url, provider?, cost?, credential_type_id?, role?, notes? } — a course a member thinks should count. */
+export async function suggestCourse(req, env, ctx, user) {
+  const body = await readJson(req);
+  const t = s => str(s).trim();
+  const v = { name: t(body.name), url: t(body.url), provider: t(body.provider) || null, cost: t(body.cost) || null, notes: t(body.notes) || null,
+    credential_type_id: t(body.credential_type_id) || null, role: ['core', 'elective'].includes(body.role) ? body.role : null };
+  if (!v.name || v.name.length > 200) return fail('invalid', 'Enter the course name (up to 200 characters).');
+  if (v.url.length > 500 || !/^https?:\/\/[^\s<>"']+\.[^\s<>"']+$/i.test(v.url)) return fail('invalid', 'Enter the course’s web address, starting with https://');
+  if (v.provider && v.provider.length > 120) return fail('invalid', 'Keep the provider under 120 characters.');
+  if (v.cost && v.cost.length > 60) return fail('invalid', 'Keep the cost short, like “Free” or “$199”.');
+  if (v.notes && v.notes.length > 1000) return fail('invalid', 'Keep the note under 1,000 characters.');
+  if (v.credential_type_id && !(isUuid(v.credential_type_id) && await env.DB.prepare('select 1 from credential_types where id = ?').bind(v.credential_type_id).first())) return fail('invalid', 'Pick a credential track, or “Not sure”.');
+  if (user.upload_blocked) return fail('uploads_paused', 'Your account is paused. Contact HETMA for details.');
+  if (await rateLimited(env, user.id, 'suggest', 10, 24 * 60 * 60 * 1000)) return fail('rate_limited', 'Thanks! That’s the most suggestions for one day. Try again tomorrow.');
+  const id = uuid();
+  await env.DB.prepare(`insert into course_suggestions (id, user_id, name, url, provider, cost, credential_type_id, role, notes, created_at)
+                        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, user.id, v.name, v.url, v.provider, v.cost, v.credential_type_id, v.role, v.notes, now()).run();
+  return json({ ok: true, id });
+}

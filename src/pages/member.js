@@ -1,6 +1,6 @@
 // Member dashboard: progress on each HEx credential (core courses and electives), AVIXA
 // credentials that cover courses, uploads, and links to earned credentials.
-import { loadMe, submitCertificate, fileUrl } from '../api.js';
+import { loadMe, submitCertificate, fileUrl, suggestCourse } from '../api.js';
 import { shell } from '../shell.js';
 import { esc, icon, toast, openModal, closeModal, busy, safeUrl } from '../lib/dom.js';
 import { openFile } from '../lib/open.js';
@@ -63,7 +63,21 @@ function draw(page, me, params, openKey) {
       <ul class="rows">${me.designations.map(d => designationRow(d, submissions, course, blocked, typeName)).join('')}</ul>
     </section>
 
-    ${credentials.map(c => credentialBlock(c, { course, desig, typeName, submissions, blocked, open: c.key === firstOpen })).join('')}`;
+    ${credentials.map(c => credentialBlock(c, { course, desig, typeName, submissions, blocked, open: c.key === firstOpen })).join('')}
+
+    <section class="card suggest" aria-labelledby="suggest-title">
+      <div class="suggest-head">
+        <div><h2 id="suggest-title" class="block-title">Notice a valuable course missing?</h2>
+          <p class="fine">Tell us about it. HETMA reviews every suggestion and may add it to a credential.</p></div>
+        <button class="btn" type="button" id="suggest">${icon('plus')}Suggest a course</button>
+      </div>
+      ${(me.suggestions || []).length ? `<ul class="rows">${me.suggestions.map(x => `<li class="row-item"><div class="row-main">
+        <span class="row-name">${courseLine({ name: x.name, url: x.url })}</span>
+        <span class="meta">Suggested ${fmtDate(x.created_at)}</span>
+        ${x.status === 'declined' && x.review_note ? `<div class="reason"><b>HETMA’s note:</b> ${esc(x.review_note)}</div>` : ''}</div>
+        <div class="row-actions">${SUGGEST_CHIP[x.status] || ''}</div></li>`).join('')}</ul>` : ''}
+    </section>`;
+  page.querySelector('#suggest').addEventListener('click', () => openSuggest(credentials, () => refresh(page, null)));
 
   page.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', async () => {
     const url = b.dataset.copy;
@@ -259,5 +273,49 @@ function openUpload(target, credKey, done) {
         done();
       } catch (e2) { showErr(e2.message); }
     }, 'Uploading…');
+  });
+}
+
+const SUGGEST_CHIP = {
+  new: '<span class="chip s-uploaded">Under review</span>',
+  added: '<span class="chip s-verified">Added</span>',
+  declined: '<span class="chip s-none">Not added</span>',
+};
+
+// "Notice a valuable course missing?" — goes to HETMA's admins for review.
+function openSuggest(credentials, done) {
+  const m = openModal('Suggest a course', 'Tell us about a course you think should count toward a HEx credential.', `
+    <form id="sg-form" class="form" novalidate>
+      <label for="sg-name">Course name</label><input id="sg-name" name="name" maxlength="200" required>
+      <label for="sg-url">Course website</label><input id="sg-url" name="url" type="url" maxlength="500" placeholder="https://" required>
+      <div class="row2">
+        <div><label for="sg-prov">Provider (optional)</label><input id="sg-prov" name="provider" maxlength="120" placeholder="e.g. Shure, Biamp"></div>
+        <div><label for="sg-cost">Cost (optional)</label><input id="sg-cost" name="cost" maxlength="60" placeholder="e.g. Free, $199"></div>
+      </div>
+      <div class="row2">
+        <div><label for="sg-track">Credential track</label><select id="sg-track" name="track">
+          ${credentials.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}<option value="">Not sure</option></select></div>
+        <div><label for="sg-role">Core or elective?</label><select id="sg-role" name="role">
+          <option value="elective">Elective</option><option value="core">Core</option><option value="">Not sure</option></select></div>
+      </div>
+      <label for="sg-notes">Why it’s valuable (optional)</label><textarea id="sg-notes" name="notes" maxlength="1000"></textarea>
+      <p class="form-error" id="sg-error" role="alert" hidden></p>
+      <div class="actions"><button type="button" class="btn ghost" data-cancel>Cancel</button><button type="submit" class="btn primary">Send suggestion</button></div>
+    </form>`);
+  const form = m.querySelector('#sg-form');
+  const showErr = msg => { const el = form.querySelector('#sg-error'); el.textContent = msg; el.hidden = !msg; };
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const url = form.url.value.trim();
+    if (!form.name.value.trim()) return showErr('Enter the course name.');
+    if (!/^https?:\/\/\S+\.\S+$/i.test(url)) return showErr('Enter the course’s web address, starting with https://');
+    busy(form.querySelector('button[type=submit]'), async () => {
+      try {
+        const r = await suggestCourse({ name: form.name.value.trim(), url, provider: form.provider.value.trim(), cost: form.cost.value.trim(),
+          credential_type_id: form.track.value || null, role: form.role.value || null, notes: form.notes.value.trim() });
+        if (!r.ok) return showErr(r.message);
+        closeModal(); toast('Thanks! HETMA will review your suggestion.'); done();
+      } catch (err) { showErr(err.message); }
+    });
   });
 }
