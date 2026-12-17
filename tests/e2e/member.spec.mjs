@@ -102,3 +102,19 @@ test('an unknown credential link says so', async ({ page }) => {
   await page.goto('/#/c/abcdefabcdefabcdefabcdef');
   await expect(page.getByRole('heading', { name: 'Credential not found' })).toBeVisible();
 });
+
+test('the directory lists holders by credential, with search and expand/collapse', async ({ page }) => {
+  await signInAs(page, 1002); // Priya: HEx Basic
+  await page.getByRole('link', { name: 'Directory' }).click();
+  await expect(page.getByRole('heading', { name: 'Credential directory' })).toBeVisible();
+  const basic = page.locator('details[data-section="basic"]');
+  await page.getByRole('button', { name: 'Expand all' }).click();
+  await expect(basic.getByText('Priya Shah')).toBeVisible();
+  await page.getByRole('button', { name: 'Collapse all' }).click();
+  await expect(basic.getByText('Priya Shah')).toBeHidden();
+  await page.getByLabel('Search for a member').fill('priya');
+  await expect(basic.getByText('Priya Shah')).toBeVisible(); // matching sections open
+  await expect(page.locator('details[data-section="audio"]')).toBeHidden(); // sections without a match hide
+  await page.getByLabel('Search for a member').fill('nobody here');
+  await expect(page.getByText('No members match “nobody here”.')).toBeVisible();
+});

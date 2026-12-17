@@ -16,6 +16,7 @@ import { testHook } from './routes/testhooks.js';
 const ROUTES = [
   ['GET', '/api/session', member.session, 'user'],
   ['GET', '/api/me', member.me, 'user'],
+  ['GET', '/api/directory', member.directory, 'user'],
   ['PUT', '/api/uploads', member.upload, 'user'],
   ['GET', '/api/files/:id', member.file, 'user'],
   ['POST', '/api/suggestions', member.suggestCourse, 'user'],

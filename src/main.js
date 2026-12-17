@@ -2,6 +2,7 @@
 //   #/            -> your progress (or sign-in when signed out)
 //   #/signin      -> Sign in with Mighty / Join HETMA (and sign-in errors)
 //   #/me          -> member dashboard
+//   #/directory   -> credential holders, for signed-in members
 //   #/admin/:tab  -> HETMA staff (uploads, members, credentials, courses, team, audit)
 //   #/c/:slug     -> public credential page (no sign-in)
 // Sign-in itself happens at /auth/start and /auth/callback on the Worker, which
@@ -20,6 +21,7 @@ import { SIGNIN_ERRORS } from './lib/credential.js';
 import { renderMember } from './pages/member.js';
 import { renderAdmin } from './pages/admin.js';
 import { renderPublic } from './pages/public.js';
+import { renderDirectory } from './pages/directory.js';
 
 function renderSignIn(params) {
   const err = params.get('error');
@@ -57,6 +59,7 @@ async function route_() {
   catch { shell('<div class="notice error" role="alert">Can’t reach the server. Check your connection and try again.</div>'); return; }
   if (first === 'signin' || !session) return renderSignIn(params);
   if (first === 'admin') return renderAdmin(session, second || 'uploads');
+  if (first === 'directory') return renderDirectory(session);
   return renderMember(session, params);
 }
 

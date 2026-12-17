@@ -60,7 +60,7 @@ npm run stack:stop
 
 ```bash
 npm test                  # unit: credential rules, course status, file checks, PKCE, cookies, tier mapping
-npm run stack:start && npm run test:integration   # 57 tests against the real Worker
+npm run stack:start && npm run test:integration   # 58 tests against the real Worker
 npm run stack:start && npm run test:e2e           # 10 Playwright tests, phone + desktop (set CHROMIUM_PATH if needed)
 ```
 

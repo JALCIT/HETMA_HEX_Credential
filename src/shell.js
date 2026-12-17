@@ -18,6 +18,7 @@ export function shell(content, { user, role, wide = false } = {}) {
   const nav = user ? `
     <nav class="top-nav" aria-label="Main">
       <a href="#/me" class="${location.hash.startsWith('#/me') || location.hash === '' || location.hash === '#/' ? 'active' : ''}">My credential</a>
+      <a href="#/directory" class="${location.hash.startsWith('#/directory') ? 'active' : ''}">Directory</a>
       ${role ? `<a href="#/admin" class="${location.hash.startsWith('#/admin') ? 'active' : ''}">Admin</a>` : ''}
       <button type="button" class="link-btn" data-signout>${icon('logout')}<span>Sign out</span></button>
     </nav>` : '';

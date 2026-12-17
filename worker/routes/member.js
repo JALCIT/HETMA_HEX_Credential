@@ -156,3 +156,40 @@ export async function withdrawSuggestion(req, env, ctx, user, { id }) {
   await env.DB.prepare('delete from course_suggestions where id = ? and user_id = ?').bind(id, user.id).run();
   return json({ ok: true });
 }
+
+/**
+ * GET /api/directory — for signed-in members: who holds each HEx credential (active)
+ * and each AVIXA credential (current proof; CTS includes members who hold it through
+ * CTS-D or CTS-I). Names and credential pages only: no member IDs, emails or files.
+ */
+export async function directory(req, env) {
+  const db = env.DB;
+  const [types, desigs, hex, avixa, own, implies] = await db.batch([
+    db.prepare('select id, key, name from credential_types order by sort_order, name'),
+    db.prepare('select id, code, name from designations order by sort_order'),
+    db.prepare(`select mc.credential_type_id, mc.user_id, u.full_name, mc.slug, mc.earned_at from member_credentials mc join users u on u.id = mc.user_id
+                 where mc.status = 'active'`),
+    db.prepare(`select md.designation_id, md.user_id, u.full_name from member_designations md join users u on u.id = md.user_id where md.badge_desired = 1`),
+    db.prepare(`select distinct user_id, designation_id from submissions
+                 where designation_id is not null and status = 'active' and (expires_on is null or expires_on >= ?)`).bind(today()),
+    db.prepare('select designation_id, implied_designation_id from designation_implies'),
+  ]);
+  const name = r => r.full_name || 'HETMA member';
+  const byName = (a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
+  const holds = new Set(own.results.map(o => `${o.user_id}|${o.designation_id}`));
+  const code = Object.fromEntries(desigs.results.map(d => [d.id, d.code]));
+  return json({
+    ok: true,
+    sections: [
+      ...types.results.map(t => ({ kind: 'hex', key: t.key, name: t.name,
+        holders: hex.results.filter(h => h.credential_type_id === t.id).map(h => ({ name: name(h), since: h.earned_at, slug: h.slug })).sort(byName) })),
+      ...desigs.results.map(d => ({ kind: 'avixa', key: d.code, name: d.code, title: d.name,
+        holders: avixa.results.filter(a => a.designation_id === d.id).map(a => {
+          // Held through a higher AVIXA credential (CTS through CTS-D or CTS-I)?
+          const via = holds.has(`${a.user_id}|${d.id}`) ? null
+            : implies.results.filter(i => i.implied_designation_id === d.id && holds.has(`${a.user_id}|${i.designation_id}`)).map(i => code[i.designation_id]);
+          return { name: name(a), ...(via?.length ? { through: via.join(', ') } : {}) };
+        }).sort(byName) })),
+    ],
+  });
+}

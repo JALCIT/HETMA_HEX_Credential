@@ -39,6 +39,7 @@ export const startMightySignIn = (mode = 'signin') => location.assign(`/auth/sta
 
 // ---------------------------------------------------------------- member
 export const loadMe = () => get('/api/me');
+export const loadDirectory = () => get('/api/directory');
 export const suggestCourse = values => post('/api/suggestions', values);
 export const withdrawSuggestion = id => del(`/api/suggestions/${id}`);
 

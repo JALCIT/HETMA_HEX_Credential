@@ -274,3 +274,14 @@ table.data { width: 100%; border-collapse: collapse; font-size: 15px; }
   .data.stats td { display: flex; justify-content: space-between; align-items: baseline; font-size: 20px; text-align: left; }
   .data.stats td::before { content: attr(data-label); font-family: var(--body, inherit); font-size: 13px; font-weight: 600; }
 }
+.dir-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.dir-tools input[type=search] { flex: 1 1 240px; }
+.dir-section summary { display: flex; align-items: center; gap: 12px; cursor: pointer; list-style: none; }
+.dir-section summary::-webkit-details-marker { display: none; }
+.dir-section summary::after { content: '▸'; width: 1em; text-align: center; color: var(--muted, #667); }
+.dir-section[open] summary::after { content: '▾'; }
+.dir-count { font-weight: 700; font-size: 15px; padding: 2px 10px; border-radius: 999px; background: var(--line, #e4e8ec); }
+.dir-title { flex: 1; font-size: 18px; }
+.dir-list { margin-top: 12px; }
+.dir-section[hidden] { display: none; }
+.row-item[hidden] { display: none; }

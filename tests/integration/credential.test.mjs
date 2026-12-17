@@ -637,6 +637,26 @@ describe('removing course suggestions', () => {
   });
 });
 
+describe('directory', () => {
+  it('signed-in members see who holds each credential: names only, once per credential, CTS through CTS-D noted', async () => {
+    const m = await member();
+    await complete(m, 'basic', P);
+    await m.upload({ designation_id: P.designation('CTS-D') }, { expires_on: '2029-01-31' });
+    const viewer = await member();
+    expect((await anon().get('/api/directory')).status).toBe(401);
+    const { sections } = (await viewer.get('/api/directory')).data;
+    expect(sections.map(s => s.name)).toEqual(['HEx Basic', 'HEx Networking', 'HEx Audio', 'CTS', 'CTS-D', 'CTS-I', 'ANP']);
+    const me = (await m.get('/api/me')).data.profile.full_name;
+    const find = key => sections.find(s => s.key === key).holders.filter(h => h.name === me);
+    expect(find('basic')).toEqual([expect.objectContaining({ name: me, slug: expect.any(String), since: expect.any(String) })]);
+    expect(find('CTS-D')).toEqual([{ name: me }]);
+    expect(find('CTS')).toEqual([{ name: me, through: 'CTS-D' }]);
+    expect(find('ANP')).toEqual([]);
+    // Nothing private: no member IDs, user IDs, emails or files.
+    expect(JSON.stringify(sections)).not.toMatch(/mighty|user_id|email|file/i);
+  });
+});
+
 describe('audit log', () => {
   it('lists the latest staff actions with names, for staff only', async () => {
     const admin = await newAdmin();
