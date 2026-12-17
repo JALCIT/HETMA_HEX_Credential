@@ -285,3 +285,4 @@ table.data { width: 100%; border-collapse: collapse; font-size: 15px; }
 .dir-list { margin-top: 12px; }
 .dir-section[hidden] { display: none; }
 .row-item[hidden] { display: none; }
+.notice[hidden] { display: none; }

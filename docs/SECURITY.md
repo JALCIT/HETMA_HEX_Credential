@@ -32,7 +32,7 @@ The site and its API are one Cloudflare Worker on one origin (`https://hex-crede
 
 ## Hosting
 
-- Static pages get a strict CSP from `public/_headers` (`script-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`), HSTS, nosniff and a strict referrer policy.
+- Static pages get a strict CSP from `public/_headers` (`script-src 'self'`, `connect-src 'self'`, `frame-ancestors` limited to the HETMA community on Mighty: community.hetma.org, *.mn.co, *.mightynetworks.com), HSTS, nosniff and a strict referrer policy.
 - Secrets (`MIGHTY_CLIENT_SECRET`, `MIGHTY_ADMIN_API_KEY`) live only in Cloudflare → Worker → Settings → Variables and secrets, entered by the owner. Nothing secret is in the repository.
 - `worker/routes/testhooks.js` (raw SQL for local tests) answers only when `TEST_HOOKS=on` **and** the site address is `http://127.0.0.1`/`localhost` **and** a custom header is present. None of these can be true on Cloudflare.
 
@@ -40,3 +40,9 @@ The site and its API are one Cloudflare Worker on one origin (`https://hex-crede
 
 - Honor system: a determined member can upload a fake certificate. Mitigations are the attestation, random spot-checks, revocation (which removes the badge) and the audit trail.
 - Badge sync depends on Mighty's Admin API. Failures are recorded (`badge_error`, audit log), retried by the scheduled job and retryable from Admin → Members.
+
+## Embedded in the HETMA community (Mighty)
+
+- Only the community's own origins may frame the site (CSP `frame-ancestors`), so other sites can't clickjack it. The sign-in popup's last page has `frame-ancestors 'none'`, `no-store` and `no-referrer`.
+- Mighty's sign-in can't run in a frame, so the embedded page opens it in a popup with a random channel. The popup's last page posts the new session token only to a window on this site's own origin (`postMessage` target origin), and the embedded page accepts it only from that popup, on that origin, with that channel. The usual sign-in checks (state, PKCE, issuer, the per-browser nonce cookie against login CSRF) all still apply.
+- Inside the frame the token is kept in the page's storage and sent as `Authorization: Bearer` (browsers block third-party cookies). It is the same 30-day session as the cookie (only its hash is stored); signing out deletes it on the server and in the page. Bearer requests still pass the same-origin check for changes.

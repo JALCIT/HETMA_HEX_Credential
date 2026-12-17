@@ -40,7 +40,7 @@ Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (cer
 ```bash
 npm install
 npm run stack:start      # fresh local D1/R2 + Worker on :8787 + mock Mighty + demo members
-npm test && npm run test:integration && npm run stack:start && npm run test:e2e   # 28 unit, 58 integration, 15 e2e (e2e: set CHROMIUM_PATH to a full Chromium; the headless shell can't open PDF tabs)
+npm test && npm run test:integration && npm run stack:start && npm run test:e2e   # 28 unit, 61 integration, 16 e2e (e2e: set CHROMIUM_PATH to a full Chromium; the headless shell can't open PDF tabs)
 ```
 Run `stack:start` before integration tests and again before e2e. `stack:start` prints "Worker didn't start" if the port is taken; run `npm run stack:stop` first.
 
@@ -49,4 +49,5 @@ Run `stack:start` before integration tests and again before e2e. `stack:start` p
 - Hours missing on 14 courses (they add 0 elective hours until set in Admin → Courses).
 - AVIXA badges are live in Mighty: CTS `25873454`, CTS-D `25873465`, CTS-I `25873472`, ANP `25873477`.
 - Confirm on real Mighty: Dustin's account shows no tier (likely: hosts aren't on a plan; sign-in logs the plan IDs); join page honours `from=`.
-- Not built: Mighty webhooks for tier changes, PDF credential or email, embedding in Mighty (would need `frame-ancestors` and a popup sign-in).
+- **Embedding in Mighty (built Dec 17, same pattern as the HETMA Approved site):** pages allow `frame-ancestors` community.hetma.org, *.mn.co, *.mightynetworks.com (`public/_headers`). Inside a frame (or with `?embed=1`), sign-in opens a popup (`/auth/start?popup=<channel>`, migration 0009); its last page (`public/popup-done.js`) posts the session token to the opener (same origin, matched by channel), which keeps it in localStorage and sends `Authorization: Bearer` (browsers block this site's cookies inside Mighty). Certificates open from a blob. Outside a frame nothing changes (HttpOnly cookie). In Mighty: a Page → Add embed → iframe to the site, tick "This embed uses a Mighty OAuth application"; Mighty's phone apps open it in their in-app browser (works because the OAuth redirect host is this site).
+- Not built: Mighty webhooks for tier changes, PDF credential or email.

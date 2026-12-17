@@ -2,6 +2,9 @@
 import { signOut as endSession } from './api.js';
 import { config } from './config.js';
 import { esc, icon } from './lib/dom.js';
+import { embedded } from './lib/embed.js';
+
+if (embedded) document.documentElement.classList.add('is-embedded');
 
 const app = document.getElementById('app');
 
@@ -20,6 +23,7 @@ export function shell(content, { user, role, wide = false } = {}) {
       <a href="#/me" class="${location.hash.startsWith('#/me') || location.hash === '' || location.hash === '#/' ? 'active' : ''}">My credential</a>
       <a href="#/directory" class="${location.hash.startsWith('#/directory') ? 'active' : ''}">Directory</a>
       ${role ? `<a href="#/admin" class="${location.hash.startsWith('#/admin') ? 'active' : ''}">Admin</a>` : ''}
+      ${embedded ? '<a href="/#/me" target="_blank" rel="noopener" title="Opens the full site in a new tab">Full site ↗</a>' : ''}
       <button type="button" class="link-btn" data-signout>${icon('logout')}<span>Sign out</span></button>
     </nav>` : '';
   app.innerHTML = `

@@ -2,23 +2,28 @@
 // cookie). All authorization is enforced by the Worker; this module only shapes
 // requests and turns failures into readable messages.
 
+import { embedded, sessionToken, clearSession, popupSignIn } from './lib/embed.js';
+
 export class ApiError extends Error { constructor(message, code, status) { super(message); this.code = code; this.status = status; } }
 
 let onSignedOut = () => {};
 export const whenSignedOut = fn => { onSignedOut = fn; };
+
+// The embedded site sends its session token; elsewhere the cookie is enough.
+const auth = () => { const t = sessionToken(); return t ? { Authorization: `Bearer ${t}` } : {}; };
 
 async function call(method, path, body, headers = {}) {
   let res;
   try {
     res = await fetch(path, {
       method, credentials: 'same-origin',
-      headers: body !== undefined && !(body instanceof Blob) ? { 'Content-Type': 'application/json', ...headers } : headers,
+      headers: { ...(body !== undefined && !(body instanceof Blob) ? { 'Content-Type': 'application/json' } : {}), ...auth(), ...headers },
       body: body === undefined ? undefined : body instanceof Blob ? body : JSON.stringify(body),
     });
   } catch { throw new ApiError('Can’t reach the server. Check your connection and try again.', 'network'); }
   let data = null;
   try { data = await res.json(); } catch { data = null; }
-  if (res.status === 401) { onSignedOut(); throw new ApiError('Your session ended. Sign in again.', 'not_signed_in', 401); }
+  if (res.status === 401) { clearSession(); onSignedOut(); throw new ApiError('Your session ended. Sign in again.', 'not_signed_in', 401); }
   if (!res.ok) throw new ApiError(data?.message || 'Something went wrong. Please try again.', data?.error || 'error', res.status);
   return data;
 }
@@ -33,9 +38,21 @@ const qs = params => new URLSearchParams(Object.entries(params).filter(([, v]) =
 export async function getSession() {
   try { return await get('/api/session'); } catch (e) { if (e.status === 401) return null; throw e; }
 }
-export const signOut = () => post('/api/signout').catch(() => null);
+export const signOut = () => post('/api/signout').catch(() => null).finally(clearSession);
 /** Sign-in happens on community.hetma.org; this just sends the browser there. */
-export const startMightySignIn = (mode = 'signin') => location.assign(`/auth/start?mode=${mode === 'join' ? 'join' : 'signin'}`);
+/** Inside the HETMA community it opens a popup instead (resolves when signed in). */
+export const startMightySignIn = (mode = 'signin') => {
+  if (embedded) return popupSignIn(mode);
+  location.assign(`/auth/start?mode=${mode === 'join' ? 'join' : 'signin'}`);
+  return new Promise(() => {});
+};
+/** A certificate file for its owner or staff, as a blob (the embedded site can't use a plain link). */
+export async function fetchFile(path) {
+  let res;
+  try { res = await fetch(path, { credentials: 'same-origin', headers: auth() }); } catch { throw new ApiError('Can’t reach the server. Check your connection and try again.', 'network'); }
+  if (!res.ok) throw new ApiError(res.status === 404 ? 'That file isn’t available.' : 'Couldn’t open the file.', 'file', res.status);
+  return res.blob();
+}
 
 // ---------------------------------------------------------------- member
 export const loadMe = () => get('/api/me');

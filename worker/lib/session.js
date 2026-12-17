@@ -1,4 +1,7 @@
-// Sessions: an HttpOnly cookie with a random token; the database keeps only its hash.
+// Sessions: a random token; the database keeps only its hash. The browser holds it in an
+// HttpOnly cookie, or, when the site runs inside the HETMA community (an embed on Mighty,
+// where browsers block this site's cookies), in the page's own storage, sent as
+// "Authorization: Bearer <token>".
 import { now, randomToken, sha256, readCookie, cookie, bools } from './util.js';
 
 const DAYS = 30;
@@ -8,25 +11,33 @@ export const isSecure = env => String(env.APP_URL || '').startsWith('https://');
 // __Host- cookies must be Secure, so plain-http local dev uses a normal name.
 export const sessionCookieName = env => (isSecure(env) ? '__Host-hex_session' : 'hex_session');
 
+/** New session: { cookie (Set-Cookie value), token, expiresAt (ms) }. */
 export async function createSession(env, userId) {
   const token = randomToken(32);
   const t = now();
-  const expires = new Date(Date.now() + DAYS * 864e5).toISOString();
+  const expiresAt = Date.now() + DAYS * 864e5;
   await env.DB.prepare('insert into sessions (token_hash, user_id, created_at, expires_at, last_seen_at) values (?, ?, ?, ?, ?)')
-    .bind(await sha256(token), userId, t, expires, t).run();
-  return cookie(sessionCookieName(env), token, { maxAge: DAYS * 86400, secure: isSecure(env) });
+    .bind(await sha256(token), userId, t, new Date(expiresAt).toISOString(), t).run();
+  return { cookie: cookie(sessionCookieName(env), token, { maxAge: DAYS * 86400, secure: isSecure(env) }), token, expiresAt };
+}
+
+// The session token from the Authorization header (embedded site) or the cookie.
+function sessionToken(env, req) {
+  const auth = req.headers.get('authorization') || '';
+  const m = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(auth);
+  return m ? m[1] : readCookie(req, sessionCookieName(env));
 }
 
 export const clearSessionCookie = env => cookie(sessionCookieName(env), '', { maxAge: 0, secure: isSecure(env) });
 
 export async function endSession(env, req) {
-  const token = readCookie(req, sessionCookieName(env));
+  const token = sessionToken(env, req);
   if (token) await env.DB.prepare('delete from sessions where token_hash = ?').bind(await sha256(token)).run();
 }
 
 /** The signed-in user (with staff role) or null. */
 export async function currentUser(env, req) {
-  const token = readCookie(req, sessionCookieName(env));
+  const token = sessionToken(env, req);
   if (!token || token.length > 100) return null;
   const hash = await sha256(token);
   const row = await env.DB.prepare(`

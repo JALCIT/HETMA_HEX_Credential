@@ -123,3 +123,29 @@ test('the directory lists holders by credential, with search and expand/collapse
   await page.getByLabel('Search for a member').fill('nobody here');
   await expect(page.getByText('No members match “nobody here”.')).toBeVisible();
 });
+
+test('inside the HETMA community: sign-in in a popup, then the site works without cookies', async ({ page, context }) => {
+  await page.goto('/?embed=1#/signin'); // ?embed=1 makes the page behave as it does inside a Mighty embed
+  await expect(page.getByText('Sign-in opens in a small window.')).toBeVisible();
+  const [popup] = await Promise.all([
+    page.waitForEvent('popup'),
+    page.getByRole('button', { name: /Sign in with your HETMA community account/ }).click(),
+  ]);
+  await popup.locator('a[data-member="1002"]').click(); // approve on (mock) Mighty
+  await popup.waitForEvent('close');
+  await expect(page.getByRole('heading', { name: 'Your HEx credentials' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Full site ↗' })).toBeVisible();
+
+  // Browsers block this site's cookies inside Mighty: the page's own session still works.
+  await context.clearCookies();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Your HEx credentials' })).toBeVisible();
+  const view = page.getByRole('button', { name: 'View' }).first();
+  const [file] = await Promise.all([page.waitForEvent('popup'), view.click()]);
+  await expect.poll(() => file.url()).toMatch(/^blob:/);
+  await file.close();
+
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('button', { name: /Sign in with your HETMA community account/ })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('hex-session'))).toBeNull();
+});

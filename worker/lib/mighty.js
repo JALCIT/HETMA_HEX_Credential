@@ -156,22 +156,42 @@ export async function syncPendingBadges(env, max = 8, budget = 30) {
 }
 
 // ---------------------------------------------------------------- sign-in routes
-const toApp = (cfg, route, headers) => {
+const toAppPage = (cfg, route, headers) => {
   if (route.includes('error=')) console.log(`auth: sign-in ended with ${route}`);
   return redirect(`${cfg.appUrl}/#${route}`, headers);
 };
 
-/** GET /auth/start?mode=signin|join */
+// Sign-in from the embedded site happens in a popup; its last page hands the new session
+// to the embedded page (same origin only) and closes. See public/popup-done.js.
+const isChannel = c => typeof c === 'string' && /^[A-Za-z0-9_-]{22,64}$/.test(c);
+function popupPage(payload) {
+  const ok = !payload.error;
+  const data = JSON.stringify(payload).replace(/[<>&']/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HEx Credential sign-in</title><meta name="robots" content="noindex"></head>
+<body style="font-family:system-ui,sans-serif;padding:24px;color:#143649">
+<div id="hex-auth" data-payload='${data}'></div>
+<p>${ok ? 'You’re signed in. This window will close by itself.' : 'Sign-in didn’t finish. Close this window and try again.'}</p>
+<script src="/popup-done.js"></script></body></html>`;
+  return new Response(html, { headers: {
+    'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  } });
+}
+
+/** GET /auth/start?mode=signin|join[&popup=<channel>] */
 export async function startSignIn(req, env) {
   const cfg = loadConfig(env);
   if (!cfg.appUrl || !cfg.clientId || !cfg.clientSecret || !cfg.network) return new Response('Mighty sign-in is not configured yet.', { status: 503 });
-  const mode = new URL(req.url).searchParams.get('mode') === 'join' ? 'join' : 'signin';
+  const q = new URL(req.url).searchParams;
+  const mode = q.get('mode') === 'join' ? 'join' : 'signin';
+  const channel = isChannel(q.get('popup')) ? q.get('popup') : null;
   // Per network address, so no one can use up sign-in for everybody else.
   const ip = req.headers.get('cf-connecting-ip') || 'local';
-  if (await rateLimited(env, `ip:${ip}`, 'signin', Number(env.SIGNIN_LIMIT) || 30, 10 * 60 * 1000)) return toApp(cfg, '/signin?error=busy');
+  if (await rateLimited(env, `ip:${ip}`, 'signin', Number(env.SIGNIN_LIMIT) || 30, 10 * 60 * 1000)) return toAppPage(cfg, '/signin?error=busy');
   const state = randomToken(32), verifier = randomToken(48), nonce = randomToken(32);
-  await env.DB.prepare('insert into oauth_transactions (state, nonce_hash, code_verifier, mode, created_at) values (?, ?, ?, ?, ?)')
-    .bind(state, await sha256(nonce), verifier, mode, now()).run();
+  await env.DB.prepare('insert into oauth_transactions (state, nonce_hash, code_verifier, mode, channel, created_at) values (?, ?, ?, ?, ?, ?)')
+    .bind(state, await sha256(nonce), verifier, mode, channel, now()).run();
   const authorize = new URL(cfg.authorizeUrl);
   authorize.search = new URLSearchParams({
     response_type: 'code', client_id: cfg.clientId, redirect_uri: cfg.callbackUrl, scope: 'read:userinfo',
@@ -190,6 +210,17 @@ export async function finishSignIn(req, env, ctx) {
   const p = new URL(req.url).searchParams;
   const h = new Headers();
   h.append('Set-Cookie', cookie(txCookieName(p.get('state') || ''), '', { maxAge: 0, secure: isSecure(env), path: '/auth' }));
+  // Started from the embedded site? Then results go back through the popup page.
+  const pending = p.get('state') ? await env.DB.prepare('select channel from oauth_transactions where state = ?').bind(p.get('state')).first() : null;
+  const channel = pending?.channel || null;
+  const toApp = (cfg, route, headers) => {
+    if (!channel) return toAppPage(cfg, route, headers);
+    console.log(`auth: popup sign-in ended with ${route}`);
+    const error = /error=([a-z_]+)/.exec(route)?.[1] || 'unavailable';
+    const res = popupPage({ type: 'hex-auth', channel, error });
+    for (const c of headers?.getSetCookie?.() || []) res.headers.append('Set-Cookie', c);
+    return res;
+  };
   if (p.get('error')) {
     console.log(`auth: Mighty returned error=${String(p.get('error')).slice(0, 60)} ${String(p.get('error_description') || '').slice(0, 200)}`);
     return toApp(cfg, `/signin?error=${p.get('error') === 'access_denied' ? 'denied' : 'mighty_error'}`, h);
@@ -273,8 +304,14 @@ export async function finishSignIn(req, env, ctx) {
 
   // Fresh session (never reuse one that existed before sign-in).
   await endSession(env, req);
-  h.append('Set-Cookie', await createSession(env, user.id));
+  const session = await createSession(env, user.id);
+  h.append('Set-Cookie', session.cookie);
   // Badge catch-up runs after the response so sign-in stays quick.
   ctx.waitUntil((async () => { await recompute(env, user.id); await syncBadge(env, user.id); })().catch(e => console.log(`auth: badge catch-up failed: ${e.message}`)));
+  if (channel) {
+    const res = popupPage({ type: 'hex-auth', channel, session: session.token, expiresAt: session.expiresAt, welcome: Boolean(isNew && tx.mode === 'join') });
+    for (const c of h.getSetCookie()) res.headers.append('Set-Cookie', c);
+    return res;
+  }
   return toApp(cfg, isNew && tx.mode === 'join' ? '/me?welcome=1' : '/me', h);
 }

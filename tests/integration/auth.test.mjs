@@ -148,3 +148,51 @@ describe('API protection', () => {
     expect(cfg).toMatch(/"APP_URL": "https:\/\//);
   });
 });
+
+describe('Sign in from inside the HETMA community (embedded site, popup)', () => {
+  const CHANNEL = 'c'.repeat(10) + 'Popup_Channel-1234';
+  const payloadOf = async res => {
+    const html = await res.text();
+    const raw = /data-payload='([^']*)'/.exec(html)?.[1];
+    return raw ? JSON.parse(raw) : null;
+  };
+
+  it('hands the session to the embedded page through the popup; the token works as a Bearer header and signs out', async () => {
+    const mid = freshMember();
+    const s = await fetch(`${APP}/auth/start?mode=signin&popup=${CHANNEL}`, { redirect: 'manual' });
+    const cb = await approve(s, mid);
+    const res = await callback(cb, txCookie(s));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toMatch(/text\/html/);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('content-security-policy')).toMatch(/frame-ancestors 'none'/);
+    const p = await payloadOf(res);
+    expect(p).toMatchObject({ type: 'hex-auth', channel: CHANNEL, session: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), expiresAt: expect.any(Number) });
+    // The token is a session: it works without any cookie …
+    const bearer = { authorization: `Bearer ${p.session}` };
+    const me = await fetch(`${APP}/api/me`, { headers: bearer });
+    expect(me.status).toBe(200);
+    expect((await me.json()).profile.mighty_member_id).toBe(String(mid));
+    // … and signing out ends it.
+    expect((await fetch(`${APP}/api/signout`, { method: 'POST', headers: { ...bearer, origin: APP } })).status).toBe(200);
+    expect((await fetch(`${APP}/api/me`, { headers: bearer })).status).toBe(401);
+  });
+
+  it('reports failures to the popup page, refuses malformed tokens, and ignores a malformed channel', async () => {
+    const s = await fetch(`${APP}/auth/start?mode=signin&popup=${CHANNEL}`, { redirect: 'manual' });
+    const cb = await approve(s, freshMember());
+    const replayed = await callback(cb); // no tx cookie: login CSRF
+    expect(await payloadOf(replayed)).toEqual({ type: 'hex-auth', channel: CHANNEL, error: 'session_mismatch' });
+    for (const h of ['Bearer short', `Bearer ${'x'.repeat(43)}`, `Basic ${'x'.repeat(43)}`]) expect((await fetch(`${APP}/api/me`, { headers: { authorization: h } })).status).toBe(401);
+    const plain = await fetch(`${APP}/auth/start?mode=signin&popup=bad<channel>`, { redirect: 'manual' });
+    const done = await callback(await approve(plain, freshMember()), txCookie(plain));
+    expect(done.status).toBe(302); // normal sign-in, back to the site
+  });
+
+  it('pages may be framed by the HETMA community only', async () => {
+    const res = await fetch(`${APP}/`);
+    const csp = res.headers.get('content-security-policy') || '';
+    expect(csp).toMatch(/frame-ancestors 'self' https:\/\/community\.hetma\.org https:\/\/\*\.mn\.co https:\/\/\*\.mightynetworks\.com/);
+    expect(res.headers.get('x-frame-options')).toBeNull();
+  });
+});
