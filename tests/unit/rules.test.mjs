@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { evaluate } from '../../worker/lib/rules.js';
+import { evaluate, expandDesignations } from '../../worker/lib/rules.js';
 
 // A small program shaped like the real one.
 const types = [
@@ -134,5 +134,15 @@ describe('credential rules', () => {
     const viaAvixa = evaluate({ ...d, coverage: [{ designation_id: 'CTS', course_id: 'dante2' }] }, { courses: [], designations: ['CTS'] });
     expect(viaAvixa.B.core[1]).toMatchObject({ met: true, via: 'implied', from: 'dante2' });
     expect(go([]).B.core[1].met).toBe(false);
+  });
+
+  it('CTS-D or CTS-I also counts as CTS (its coverage and what it meets), in chains', () => {
+    const d = { ...defs, grants: [{ designation_id: 'CTS', credential_type_id: 'B' }],
+      designationImplies: [{ designation_id: 'CTSD', implied_designation_id: 'CTS' }, { designation_id: 'X', implied_designation_id: 'CTSD' }] };
+    expect(evaluate(d, { courses: [], designations: ['CTSD'] }).B).toMatchObject({ met: true, granted_by: 'CTS' });
+    expect(evaluate(d, { courses: [], designations: ['CTSD'] }).B.core[0]).toMatchObject({ via: 'designation', designation_id: 'CTS' });
+    expect(evaluate(d, { courses: [], designations: ['X'] }).B.met).toBe(true);
+    expect([...expandDesignations(d, ['X'])]).toEqual(['X', 'CTSD', 'CTS']);
+    expect(evaluate(d, { courses: [], designations: ['ANP'] }).B.met).toBe(false);
   });
 });

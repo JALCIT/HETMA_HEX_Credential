@@ -1,10 +1,10 @@
 # HEx Credential — project brief for Claude
 
-Read this first in every session. Last updated: 2026-12-03.
+Read this first in every session. Last updated: 2026-12-17.
 
 ## What this is
 
-The HEx Credential site at **https://hex-credential.hetma.workers.dev** (hex.hetma.org later). HETMA community members sign in with their Mighty account (community.hetma.org), earn stackable credentials (HEx Basic, then HEx Networking and HEx Audio) by uploading vendor training certificates for each credential's core courses plus 12 elective hours. A current AVIXA CTS/CTS-D/CTS-I meets all of HEx Basic and ANP meets all of HEx Networking (prerequisite still applies); AVIXA credentials can also cover single courses. A higher-level course also counts the lower levels it requires (`course_implies`, followed in chains: Q-SYS Two → One, Dante 3 → 2 → 1, Netgear AV 3 → 2 → 1, Shure Pro Audio 3 → 2 → 1; Admin → Courses → Edit → Also counts as). Each HEx credential and each current AVIXA credential is a Mighty badge; HEx credentials also get a public credential page. Program source: HETMA's `HEX_Training_Resources.xlsx` (Dec 2026), seeded by migration 0003; admins change it in Admin → Credentials / Courses. Honor system: uploads count once the member attests they're genuine; admins audit, verify and revoke.
+The HEx Credential site at **https://hex-credential.hetma.workers.dev** (hex.hetma.org later). HETMA community members sign in with their Mighty account (community.hetma.org), earn stackable credentials (HEx Basic, then HEx Networking and HEx Audio) by uploading vendor training certificates for each credential's core courses plus 12 elective hours. A current AVIXA CTS/CTS-D/CTS-I meets all of HEx Basic and ANP meets all of HEx Networking (prerequisite still applies); AVIXA credentials can also cover single courses. CTS-D or CTS-I proof also counts as CTS, including its badge (`designation_implies`). Members can upload a renewal (AVIXA proof or an expiring course certificate) at any time; the upload that lasts longest is shown. A higher-level course also counts the lower levels it requires (`course_implies`, followed in chains: Q-SYS Two → One, Dante 3 → 2 → 1, Netgear AV 3 → 2 → 1, Shure Pro Audio 3 → 2 → 1; Admin → Courses → Edit → Also counts as). Each HEx credential and each current AVIXA credential is a Mighty badge; HEx credentials also get a public credential page. Program source: HETMA's `HEX_Training_Resources.xlsx` (Dec 2026), seeded by migration 0003; admins change it in Admin → Credentials / Courses. Honor system: uploads count once the member attests they're genuine; admins audit, verify and revoke.
 
 Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (certificate files), a cron every 15 minutes. Moved off Supabase + Vercel in December 2026 (Supabase's free plan kept pausing). The Event Passport is still on Supabase, so merging the two later means porting one of them.
 
@@ -30,7 +30,7 @@ Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (cer
 ## Layout
 
 - `worker/index.js` routes + scheduled job · `worker/lib/` (`mighty.js` sign-in/tier/badge, `session.js`, `rules.js` pure credential rules, `credential.js` loads data + records status, `audit.js`, `ratelimit.js`, `util.js`) · `worker/routes/` (`member.js`, `public.js`, `admin.js`, `testhooks.js` local-only)
-- `migrations/0001_initial.sql` base schema · `0002` old placeholder areas (replaced) · `0003_stackable_credentials.sql` credentials, courses, AVIXA coverage + seed from the spreadsheet · `0004_avixa_grants_hours_badges.sql` AVIXA credentials meeting whole HEx credentials, elective hours, AVIXA badge state · `0005_course_implies.sql` “also counts as” links between course levels · `0006_course_suggestions.sql` courses members suggest (member page bottom → Admin → Suggestions; adding creates the course with `suggestion_id`)
+- `migrations/0001_initial.sql` base schema · `0002` old placeholder areas (replaced) · `0003_stackable_credentials.sql` credentials, courses, AVIXA coverage + seed from the spreadsheet · `0004_avixa_grants_hours_badges.sql` AVIXA credentials meeting whole HEx credentials, elective hours, AVIXA badge state · `0005_course_implies.sql` “also counts as” links between course levels · `0007_designation_implies.sql` CTS-D / CTS-I proof also counts as CTS (coverage, grants, badge) · `0006_course_suggestions.sql` courses members suggest (member page bottom → Admin → Suggestions; adding creates the course with `suggestion_id`)
 - `src/main.js` router + sign-in page · `src/shell.js` · `src/api.js` fetch calls · `src/pages/` member, admin, public · `src/lib/credential.js` (pure, unit tested)
 - `public/_headers` CSP and security headers for the pages
 - `dev/start.sh` local stack (wrangler dev + `dev/mock-mighty.mjs` + `dev/seed-demo.mjs`), `dev/signin.mjs` shared sign-in driver
@@ -40,7 +40,7 @@ Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (cer
 ```bash
 npm install
 npm run stack:start      # fresh local D1/R2 + Worker on :8787 + mock Mighty + demo members
-npm test && npm run test:integration && npm run stack:start && npm run test:e2e   # 26 unit, 52 integration, 12 e2e (e2e: set CHROMIUM_PATH to a full Chromium; the headless shell can't open PDF tabs)
+npm test && npm run test:integration && npm run stack:start && npm run test:e2e   # 28 unit, 54 integration, 13 e2e (e2e: set CHROMIUM_PATH to a full Chromium; the headless shell can't open PDF tabs)
 ```
 Run `stack:start` before integration tests and again before e2e. `stack:start` prints "Worker didn't start" if the port is taken; run `npm run stack:stop` first.
 

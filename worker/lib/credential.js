@@ -3,7 +3,7 @@
 // meets what with the pure rules in rules.js, then records changes in a few
 // statements, however many members there are (D1 allows 50 queries per request).
 import { now, today } from './util.js';
-import { evaluate } from './rules.js';
+import { evaluate, expandDesignations } from './rules.js';
 
 /** Statements that load the program definition (run them inside a batch). */
 export const defsStatements = db => [
@@ -16,9 +16,10 @@ export const defsStatements = db => [
   db.prepare('select designation_id, credential_type_id from designation_grants'),
   db.prepare(`select i.course_id, i.implied_course_id from course_implies i
                 join courses a on a.id = i.course_id join courses b on b.id = i.implied_course_id where a.is_active = 1 and b.is_active = 1`),
+  db.prepare('select designation_id, implied_designation_id from designation_implies'),
 ];
-export const DEFS_COUNT = 6;
-export const defsFrom = ([types, links, alts, coverage, grants, implies]) => ({ types: types.results, links: links.results, alts: alts.results, coverage: coverage.results, grants: grants.results, implies: implies.results });
+export const DEFS_COUNT = 7;
+export const defsFrom = ([types, links, alts, coverage, grants, implies, designationImplies]) => ({ types: types.results, links: links.results, alts: alts.results, coverage: coverage.results, grants: grants.results, implies: implies.results, designationImplies: designationImplies.results });
 
 /** Statement: what members currently hold (active, unexpired uploads). ?1 = today. */
 export const heldStatement = (db, userId = null) =>
@@ -72,14 +73,12 @@ export async function recompute(env, userId = null) {
   const current = new Map(mine.map(r => [`${r.user_id}|${r.credential_type_id}`, r.status]));
   const users = new Set(userId ? [userId] : [...held.keys(), ...mine.map(r => r.user_id), ...avixaRows.map(r => r.user_id)]);
 
-  // AVIXA badges follow whether the member's proof is current.
+  // AVIXA badges follow whether the member's proof is current (CTS-D or CTS-I proof also means CTS).
   const avixaNow = new Map(avixaRows.map(r => [`${r.user_id}|${r.designation_id}`, r.badge_desired]));
+  const holds = new Map([...users].map(u => [u, expandDesignations(defs, held.get(u)?.designations)]));
   const avixaOn = [], avixaOff = [];
-  for (const u of users) {
-    const hold = held.get(u)?.designations || new Set();
-    for (const d of hold) if (avixaNow.get(`${u}|${d}`) !== 1) avixaOn.push([u, d]);
-  }
-  for (const r of avixaRows) if (r.badge_desired === 1 && users.has(r.user_id) && !held.get(r.user_id)?.designations.has(r.designation_id)) avixaOff.push([r.user_id, r.designation_id]);
+  for (const u of users) for (const d of holds.get(u)) if (avixaNow.get(`${u}|${d}`) !== 1) avixaOn.push([u, d]);
+  for (const r of avixaRows) if (r.badge_desired === 1 && users.has(r.user_id) && !holds.get(r.user_id).has(r.designation_id)) avixaOff.push([r.user_id, r.designation_id]);
 
   const earned = [], ended = [];
   for (const u of users) {

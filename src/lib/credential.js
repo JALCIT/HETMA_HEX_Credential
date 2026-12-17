@@ -26,11 +26,10 @@ export function fmtDate(value) {
 export function itemStatus(id, submissions, key = 'course_id', on = today()) {
   const mine = submissions.filter(s => s[key] === id);
   const active = mine.filter(s => s.status === 'active');
-  const current = active.find(s => !isExpired(s, on));
-  if (current) {
-    const verified = active.find(s => !isExpired(s, on) && s.verified_at);
-    return { status: verified ? 'verified' : 'uploaded', submission: verified || current };
-  }
+  // With a renewal uploaded, show the current upload that lasts longest (no expiry = longest).
+  const lasts = s => s.expires_on || '9999-12-31';
+  const current = active.filter(s => !isExpired(s, on)).sort((a, b) => lasts(b).localeCompare(lasts(a)) || Boolean(b.verified_at) - Boolean(a.verified_at))[0];
+  if (current) return { status: current.verified_at ? 'verified' : 'uploaded', submission: current };
   if (active.length) return { status: 'expired', submission: active[0] };
   if (mine.length) return { status: 'revoked', submission: mine[0] };
   return { status: 'none', submission: null };

@@ -56,6 +56,28 @@ test('a member adds proof of an AVIXA credential with its expiry date', async ({
   await dialog.getByRole('button', { name: 'Submit' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(row).toContainText('expires Jun 30, 2029');
+  // A renewal can be uploaded while it's still current; the later expiry shows.
+  await row.getByRole('button', { name: 'Upload renewal' }).click();
+  await dialog.locator('#up-file').setInputFiles(pdf('anp-renewal.pdf'));
+  await dialog.locator('#up-exp').fill('2032-06-30');
+  await dialog.locator('#up-attest').check();
+  await dialog.getByRole('button', { name: 'Submit' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(row).toContainText('expires Jun 30, 2032');
+});
+
+test('CTS-D proof also counts as CTS', async ({ page }) => {
+  await signInAs(page, 1001); // Jordan: holds ANP, no CTS
+  const row = code => page.locator('li.row-item', { has: page.locator('.avixa-name', { hasText: new RegExp(`^${code} `) }) });
+  await row('CTS-D').getByRole('button', { name: 'I hold this' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('#up-file').setInputFiles(pdf('ctsd.pdf'));
+  await dialog.locator('#up-exp').fill('2029-03-31');
+  await dialog.locator('#up-attest').check();
+  await dialog.getByRole('button', { name: 'Submit' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(row('CTS')).toContainText('Through CTS-D');
+  await expect(row('CTS')).toContainText('counts through your CTS-D until Mar 31, 2029');
 });
 
 test('the sign-in page explains cancelled sign-ins', async ({ page }) => {

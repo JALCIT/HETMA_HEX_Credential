@@ -41,7 +41,9 @@ export async function me(req, env, ctx, user) {
       progress: results[t.id],
     })),
     courses,
-    designations: designations.map(d => ({ ...d, covers: defs.coverage.filter(c => c.designation_id === d.id).map(c => c.course_id), grants: defs.grants.filter(g => g.designation_id === d.id).map(g => g.credential_type_id) })),
+    designations: designations.map(d => ({ ...d,
+      implied_by: defs.designationImplies.filter(i => i.implied_designation_id === d.id).map(i => i.designation_id),
+      covers: defs.coverage.filter(c => c.designation_id === d.id).map(c => c.course_id), grants: defs.grants.filter(g => g.designation_id === d.id).map(g => g.credential_type_id) })),
     submissions: subs,
     suggestions,
   });

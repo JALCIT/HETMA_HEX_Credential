@@ -22,6 +22,7 @@
  *   implies  [{ course_id, implied_course_id }]   (doing course_id also counts implied_course_id)
  *   alts     [{ credential_type_id, course_id, alt_course_id }]            (active courses only)
  *   coverage [{ designation_id, course_id }]
+ *   designationImplies [{ designation_id, implied_designation_id }]  (holding CTS-D or CTS-I also means CTS)
  * @param held {{ courses: Iterable<string>, designations: Iterable<string> }}
  *   courses with an active, unexpired upload; AVIXA credentials with active, unexpired proof.
  * @returns {Record<string, Result>} keyed by credential type id.
@@ -29,7 +30,7 @@
 export function evaluate(defs, held) {
   const program = compile(defs);
   const uploaded = held.courses instanceof Set ? held.courses : new Set(held.courses || []);
-  const designations = held.designations instanceof Set ? held.designations : new Set(held.designations || []);
+  const designations = expandDesignations(defs, held.designations);
   // How each course is done: its own upload first, then AVIXA coverage, then through a
   // higher-level course that also counts as it (followed in chains: 3 → 2 → 1).
   const how = new Map();
@@ -74,6 +75,21 @@ export function evaluate(defs, held) {
 // The program indexed once and reused for every member (re-checking everyone runs
 // this per member, within the Worker's CPU budget).
 const compiled = new WeakMap();
+/**
+ * The AVIXA credentials a member holds, including ones implied by a higher one
+ * (CTS-D and CTS-I require a CTS, so proof of either also counts as CTS). Chains are
+ * followed. Returns a Set; the ones they uploaded come first.
+ */
+export function expandDesignations(defs, held) {
+  const out = new Set(held || []);
+  const queue = [...out];
+  while (queue.length) {
+    const d = queue.shift();
+    for (const i of defs.designationImplies || []) if (i.designation_id === d && !out.has(i.implied_designation_id)) { out.add(i.implied_designation_id); queue.push(i.implied_designation_id); }
+  }
+  return out;
+}
+
 function compile(defs) {
   if (compiled.has(defs)) return compiled.get(defs);
   const covers = new Map();

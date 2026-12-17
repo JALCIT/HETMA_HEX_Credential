@@ -116,6 +116,42 @@ describe('uploads (honor system)', () => {
     }
   });
 
+  it('CTS-D or CTS-I proof also counts as CTS: its badge too, for as long as that proof is current', async () => {
+    const sup = await newAdmin('super_admin');
+    const cts = P.designation('CTS'), ctsd = P.designation('CTS-D');
+    await sup.put(`/api/admin/designations/${cts}`, { badge_id: '616161' });
+    await sup.put(`/api/admin/designations/${ctsd}`, { badge_id: '626262' });
+    try {
+      const m = await member();
+      const { submission_id } = (await m.upload({ designation_id: ctsd }, { expires_on: '2029-06-30' })).data;
+      await drainBadges();
+      expect((await badges(m)).sort()).toEqual([BASIC_BADGE, 616161, 626262].sort()); // HEx Basic too: CTS-D meets it
+      const me = (await m.get('/api/me')).data;
+      expect(me.designations.find(d => d.id === cts).implied_by.sort()).toEqual([ctsd, P.designation('CTS-I')].sort());
+      expect((await credOf(m.id, 'basic')).status).toBe('active'); // CTS (and CTS-D) meet HEx Basic
+      await sup.post(`/api/admin/uploads/${submission_id}/revoke`, { reason: 'Not on AVIXA’s register.' });
+      await drainBadges();
+      expect(await badges(m)).toEqual([]);
+    } finally {
+      await sup.put(`/api/admin/designations/${cts}`, { badge_id: null });
+      await sup.put(`/api/admin/designations/${ctsd}`, { badge_id: null });
+    }
+  });
+
+  it('a renewal can be uploaded while the current proof is still valid; either one keeps it current', async () => {
+    const m = await member(), admin = await newAdmin();
+    const cts = P.designation('CTS');
+    const old = (await m.upload({ designation_id: cts }, { expires_on: '2027-01-31' })).data.submission_id;
+    const renewal = (await m.upload({ designation_id: cts }, { expires_on: '2030-01-31' })).data;
+    expect(renewal).toMatchObject({ ok: true });
+    await admin.post(`/api/admin/uploads/${old}/revoke`, { reason: 'Replaced by the renewal.' });
+    expect((await credOf(m.id, 'basic')).status).toBe('active');
+    // Course certificates that expire can be renewed the same way.
+    const course = basicCore()[0];
+    expect((await m.upload(course, { expires_on: '2027-01-31' })).data).toMatchObject({ ok: true });
+    expect((await m.upload(course, { expires_on: '2029-01-31' })).data).toMatchObject({ ok: true });
+  });
+
   it('admins choose which HEx credentials an AVIXA credential meets; audited; everyone re-checked', async () => {
     const admin = await newAdmin();
     const ctsd = P.designation('CTS-D');

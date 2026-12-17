@@ -60,7 +60,7 @@ function draw(page, me, params, openKey) {
     <section class="card" aria-labelledby="avixa-title">
       <h2 id="avixa-title" class="block-title">AVIXA credentials</h2>
       <p class="fine">If you hold a current CTS, CTS-D, CTS-I or ANP, upload your AVIXA certificate with its expiry date. Each one meets the HEx credential shown (or covers the courses listed), and adds its badge to your community profile while it’s current.</p>
-      <ul class="rows">${me.designations.map(d => designationRow(d, submissions, course, blocked, typeName)).join('')}</ul>
+      <ul class="rows">${me.designations.map(d => designationRow(d, submissions, course, blocked, typeName, desig)).join('')}</ul>
     </section>
 
     ${credentials.map(c => credentialBlock(c, { course, desig, typeName, submissions, blocked, open: c.key === firstOpen })).join('')}
@@ -110,22 +110,27 @@ function earnedCard(c) {
   </section>`;
 }
 
-function designationRow(d, submissions, course, blocked, typeName) {
+function designationRow(d, submissions, course, blocked, typeName, desig) {
   const { status, submission: s } = itemStatus(d.id, submissions, 'designation_id');
   const covers = d.covers.map(id => course[id]?.name).filter(Boolean);
   const meets = (d.grants || []).map(id => typeName[id]).filter(Boolean);
   const what = [meets.length ? `Meets all of ${meets.join(' and ')}` : '', covers.length ? `${meets.length ? 'also covers' : 'Covers'}: ${covers.join(', ')}` : ''].filter(Boolean).join('; ') || 'Doesn’t count toward a HEx credential yet';
-  const canUpload = !blocked && ['none', 'revoked', 'expired'].includes(status);
+  // Holding CTS-D or CTS-I also counts as CTS.
+  const through = ['none', 'expired', 'revoked'].includes(status)
+    ? (d.implied_by || []).map(id => ({ id, ...itemStatus(id, submissions, 'designation_id') })).find(x => x.status === 'uploaded' || x.status === 'verified') : null;
+  const throughCode = through ? desig[through.id]?.code || 'AVIXA' : null;
+  const held = status === 'uploaded' || status === 'verified' || Boolean(through);
+  const canUpload = !blocked; // always: a renewal can be uploaded before the current proof expires
   return `<li class="row-item">
     <div class="row-main">
-      <span class="row-name avixa-name">${avixaBadgeSrc(d.code) ? `<img class="badge-sm ${status === 'uploaded' || status === 'verified' ? '' : 'dim'}" src="${esc(avixaBadgeSrc(d.code))}" alt="" width="40" height="40">` : ''}<span>${esc(d.code)} <span class="fine">· ${esc(d.name)}</span></span></span>
-      <span class="meta">${esc(what)}${s && status !== 'revoked' ? ` · ${status === 'expired' ? 'expired' : 'expires'} ${fmtDate(s.expires_on)}` : ''}</span>
+      <span class="row-name avixa-name">${avixaBadgeSrc(d.code) ? `<img class="badge-sm ${held ? '' : 'dim'}" src="${esc(avixaBadgeSrc(d.code))}" alt="" width="40" height="40">` : ''}<span>${esc(d.code)} <span class="fine">· ${esc(d.name)}</span></span></span>
+      <span class="meta">${esc(what)}${through ? ` · counts through your ${esc(throughCode)} until ${fmtDate(through.submission.expires_on)}` : s && status !== 'revoked' ? ` · ${status === 'expired' ? 'expired' : 'expires'} ${fmtDate(s.expires_on)}` : ''}</span>
       ${status === 'revoked' && s.revoke_reason ? `<div class="reason"><b>HETMA’s note:</b> ${esc(s.revoke_reason)}</div>` : ''}
     </div>
     <div class="row-actions">
-      ${status === 'none' ? '' : `<span class="chip s-${status}">${LABEL[status]}</span>`}
+      ${through ? `<span class="chip s-verified">Through ${esc(throughCode)}</span>` : status === 'none' ? '' : `<span class="chip s-${status}">${LABEL[status]}</span>`}
       ${s && status !== 'revoked' ? `<button class="btn small ghost" type="button" data-view="${esc(s.id)}">${icon('eye')}View</button>` : ''}
-      ${canUpload ? `<button class="btn small ${status === 'none' ? '' : 'primary'}" type="button" data-upload-designation="${esc(d.id)}">${icon('upload')}${status === 'none' ? 'I hold this' : 'Upload again'}</button>` : ''}
+      ${canUpload ? `<button class="btn small ${['revoked', 'expired'].includes(status) && !through ? 'primary' : ''}" type="button" data-upload-designation="${esc(d.id)}">${icon('upload')}${status === 'none' ? 'I hold this' : held && !through ? 'Upload renewal' : 'Upload again'}</button>` : ''}
     </div></li>`;
 }
 
@@ -167,7 +172,9 @@ function rowState(courseIds, satisfiedBy, via, designationId, ctx, from) {
     chip: show.status === 'none' ? '' : `<span class="chip s-${show.status}">${LABEL[show.status]}</span>`,
     view: s && show.status !== 'revoked' ? `<button class="btn small ghost" type="button" data-view="${esc(s.id)}">${icon('eye')}View</button>` : '',
     sub: s,
-    upload: !ctx.blocked && !satisfiedBy,
+    // A certificate that expires can be renewed: upload the new one any time.
+    renew: Boolean(satisfiedBy && s?.expires_on && (show.status === 'uploaded' || show.status === 'verified')),
+    upload: !ctx.blocked && (!satisfiedBy || Boolean(s?.expires_on && (show.status === 'uploaded' || show.status === 'verified'))),
   };
 }
 
@@ -187,7 +194,7 @@ function coreRow(r, ctx) {
       ${st.status === 'revoked' && s?.revoke_reason ? `<div class="reason"><b>HETMA’s note:</b> ${esc(s.revoke_reason)}</div>` : ''}
     </div>
     <div class="row-actions">${st.chip}${st.view || ''}
-      ${st.upload ? `<button class="btn small ${st.status === 'none' ? 'primary' : 'primary'}" type="button" data-upload="${esc(options.join(','))}">${icon('upload')}${st.status === 'none' ? 'Upload' : 'Upload again'}</button>` : ''}
+      ${st.upload ? `<button class="btn small ${st.renew ? '' : 'primary'}" type="button" data-upload="${esc((st.renew ? [r.satisfied_by] : options).join(','))}">${icon('upload')}${st.renew ? 'Upload renewal' : st.status === 'none' ? 'Upload' : 'Upload again'}</button>` : ''}
     </div></li>`;
 }
 
@@ -217,7 +224,7 @@ function electiveRow(e, ctx) {
       ${st.status === 'revoked' && s?.revoke_reason ? `<div class="reason"><b>HETMA’s note:</b> ${esc(s.revoke_reason)}</div>` : ''}
     </div>
     <div class="row-actions">${st.chip}${st.view || ''}
-      ${st.upload ? `<button class="btn small" type="button" data-upload="${esc(e.course_id)}">${icon('upload')}${st.status === 'none' ? 'Upload' : 'Upload again'}</button>` : ''}
+      ${st.upload ? `<button class="btn small" type="button" data-upload="${esc(e.course_id)}">${icon('upload')}${st.renew ? 'Upload renewal' : st.status === 'none' ? 'Upload' : 'Upload again'}</button>` : ''}
     </div></li>`;
 }
 

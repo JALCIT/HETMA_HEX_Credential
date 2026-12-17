@@ -10,6 +10,10 @@ describe('course status and progress', () => {
     const s = [sub('a'), sub('a', { verified_at: '2026-09-02' })];
     expect(itemStatus('a', s, 'course_id', '2026-10-20').status).toBe('verified');
   });
+  it('with a renewal uploaded, shows the one that lasts longest', () => {
+    const s = [sub('a', { id: 'old', expires_on: '2027-01-31', verified_at: '2026-09-02' }), sub('a', { id: 'new', expires_on: '2030-01-31' })];
+    expect(itemStatus('a', s, 'course_id', '2026-10-20')).toMatchObject({ status: 'uploaded', submission: { id: 'new' } });
+  });
   it('reports expired, revoked and not started', () => {
     expect(itemStatus('a', [sub('a', { expires_on: '2026-01-01' })], 'course_id', '2026-10-20').status).toBe('expired');
     expect(itemStatus('a', [sub('a', { status: 'revoked' })], 'course_id', '2026-10-20').status).toBe('revoked');
