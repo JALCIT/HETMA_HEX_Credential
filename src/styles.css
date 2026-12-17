@@ -265,3 +265,12 @@ table.data { width: 100%; border-collapse: collapse; font-size: 15px; }
 .type-name { display: flex; align-items: center; gap: 10px; }
 .avixa-name { display: inline-flex; align-items: center; gap: 10px; }
 .nowrap { white-space: nowrap; }
+.stats-wrap { margin-bottom: 6px; }
+.data.stats th, .data.stats td { text-align: center; }
+.data.stats td { font-family: var(--display); font-size: 26px; font-weight: 700; padding: 10px 8px; }
+@media (max-width: 720px) {
+  .data.stats thead { display: none; }
+  .data.stats tr { display: grid; grid-template-columns: repeat(2, 1fr); }
+  .data.stats td { display: flex; justify-content: space-between; align-items: baseline; font-size: 20px; text-align: left; }
+  .data.stats td::before { content: attr(data-label); font-family: var(--body, inherit); font-size: 13px; font-weight: 600; }
+}

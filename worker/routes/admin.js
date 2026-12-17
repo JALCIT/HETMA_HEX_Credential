@@ -107,7 +107,7 @@ export async function restoreUpload(req, env, ctx, user, { id }) {
 export async function listMembers(req, env, ctx, user) {
   const p = new URL(req.url).searchParams;
   const db = env.DB;
-  const [rows, types, designations] = await db.batch([
+  const [rows, types, designations, stats] = await db.batch([
     db.prepare(`select u.id as user_id, u.full_name, u.mighty_member_id, u.membership_tier, u.tier_checked_at, u.upload_blocked, u.blocked_reason,
                        u.last_sign_in_at, sr.role as staff_role,
                        (select json_group_array(json_object('credential_type_id', mc.credential_type_id, 'status', mc.status, 'slug', mc.slug, 'earned_at', mc.earned_at,
@@ -122,9 +122,20 @@ export async function listMembers(req, env, ctx, user) {
                  order by u.last_sign_in_at desc, u.created_at desc limit ?2`).bind(like(p.get('search')), limitOf(p.get('limit'))),
     db.prepare('select id, key, name, badge_id from credential_types order by sort_order, name'),
     db.prepare('select id, code, badge_id from designations order by sort_order'),
+    // Totals for the summary at the top: members, active HEx credentials, current AVIXA credentials
+    // (CTS includes members who hold it through CTS-D or CTS-I).
+    db.prepare(`select 'members' as kind, null as id, count(*) as n from users
+                union all select 'credential', credential_type_id, count(*) from member_credentials where status = 'active' group by credential_type_id
+                union all select 'avixa', designation_id, count(*) from member_designations where badge_desired = 1 group by designation_id`),
   ]);
+  const st = stats.results;
   return json({
     ok: true, types: types.results, designations: designations.results,
+    stats: {
+      members: st.find(s => s.kind === 'members')?.n || 0,
+      credentials: Object.fromEntries(st.filter(s => s.kind === 'credential').map(s => [s.id, s.n])),
+      avixa: Object.fromEntries(st.filter(s => s.kind === 'avixa').map(s => [s.id, s.n])),
+    },
     rows: rows.results.map(r => ({
       ...bools(r, ['upload_blocked']),
       credentials: JSON.parse(r.credentials || '[]').map(c => bools(c, ['badge_desired', 'badge_awarded'])),

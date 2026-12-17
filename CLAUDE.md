@@ -30,7 +30,7 @@ Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (cer
 ## Layout
 
 - `worker/index.js` routes + scheduled job · `worker/lib/` (`mighty.js` sign-in/tier/badge, `session.js`, `rules.js` pure credential rules, `credential.js` loads data + records status, `audit.js`, `ratelimit.js`, `util.js`) · `worker/routes/` (`member.js`, `public.js`, `admin.js`, `testhooks.js` local-only)
-- `migrations/0001_initial.sql` base schema · `0002` old placeholder areas (replaced) · `0003_stackable_credentials.sql` credentials, courses, AVIXA coverage + seed from the spreadsheet · `0004_avixa_grants_hours_badges.sql` AVIXA credentials meeting whole HEx credentials, elective hours, AVIXA badge state · `0005_course_implies.sql` “also counts as” links between course levels · `0007_designation_implies.sql` CTS-D / CTS-I proof also counts as CTS (coverage, grants, badge) · `0006_course_suggestions.sql` courses members suggest (member page bottom → Admin → Suggestions; adding creates the course with `suggestion_id`)
+- `migrations/0001_initial.sql` base schema · `0002` old placeholder areas (replaced) · `0003_stackable_credentials.sql` credentials, courses, AVIXA coverage + seed from the spreadsheet · `0004_avixa_grants_hours_badges.sql` AVIXA credentials meeting whole HEx credentials, elective hours, AVIXA badge state · `0005_course_implies.sql` “also counts as” links between course levels · `0008_ccna_networking_elective.sql` CCNA also a Networking elective · `0007_designation_implies.sql` CTS-D / CTS-I proof also counts as CTS (coverage, grants, badge) · `0006_course_suggestions.sql` courses members suggest (member page bottom → Admin → Suggestions; adding creates the course with `suggestion_id`)
 - `src/main.js` router + sign-in page · `src/shell.js` · `src/api.js` fetch calls · `src/pages/` member, admin, public · `src/lib/credential.js` (pure, unit tested)
 - `public/_headers` CSP and security headers for the pages
 - `dev/start.sh` local stack (wrangler dev + `dev/mock-mighty.mjs` + `dev/seed-demo.mjs`), `dev/signin.mjs` shared sign-in driver
@@ -40,7 +40,7 @@ Runs entirely on **Cloudflare**: one Worker (site + API), D1 (database), R2 (cer
 ```bash
 npm install
 npm run stack:start      # fresh local D1/R2 + Worker on :8787 + mock Mighty + demo members
-npm test && npm run test:integration && npm run stack:start && npm run test:e2e   # 28 unit, 54 integration, 13 e2e (e2e: set CHROMIUM_PATH to a full Chromium; the headless shell can't open PDF tabs)
+npm test && npm run test:integration && npm run stack:start && npm run test:e2e   # 28 unit, 56 integration, 14 e2e (e2e: set CHROMIUM_PATH to a full Chromium; the headless shell can't open PDF tabs)
 ```
 Run `stack:start` before integration tests and again before e2e. `stack:start` prints "Worker didn't start" if the port is taken; run `npm run stack:stop` first.
 

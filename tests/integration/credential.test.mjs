@@ -332,6 +332,33 @@ describe('admin: verify, revoke, restore', () => {
     expect((await admin.post(`/api/admin/members/${admin.id}/block`, { blocked: true, reason: 'x' })).data).toMatchObject({ error: 'self' });
   });
 
+  it('the members list starts with totals: members, active HEx credentials, current AVIXA credentials (CTS includes CTS-D/CTS-I)', async () => {
+    const admin = await newAdmin();
+    const before = (await admin.get('/api/admin/members')).data.stats;
+    const m = await member();
+    await complete(m, 'basic', P);
+    await m.upload({ designation_id: P.designation('CTS-I') }, { expires_on: '2029-01-31' });
+    const after = (await admin.get('/api/admin/members')).data.stats;
+    expect(after.members).toBe(before.members + 1);
+    expect(after.credentials[P.types.basic.id]).toBe((before.credentials[P.types.basic.id] || 0) + 1);
+    expect(after.avixa[P.designation('CTS-I')]).toBe((before.avixa[P.designation('CTS-I')] || 0) + 1);
+    expect(after.avixa[P.designation('CTS')]).toBe((before.avixa[P.designation('CTS')] || 0) + 1);
+    expect((await m.get('/api/admin/members')).status).toBe(403);
+  });
+
+  it('CCNA counts as a HEx Networking elective, or fills Networking Technology Online, whichever leaves more hours', async () => {
+    const ccna = P.course('CCNA (200-301)'), nto = P.course('Networking Technology Online');
+    expect(P.electives('networking')).toContain(ccna);
+    const m = await member();
+    await complete(m, 'basic', P);
+    for (const c of P.core('networking')) await m.upload(c);
+    await m.upload(ccna); // NTO is uploaded, so CCNA's 120 hours are electives
+    const net = (await m.get('/api/me')).data.credentials.find(c => c.key === 'networking').progress;
+    expect(net.core.find(c => c.course_id === nto)).toMatchObject({ satisfied_by: nto });
+    expect(net.electives.find(e => e.course_id === ccna)).toMatchObject({ counted: true, hours: 120 });
+    expect(net.met).toBe(true);
+  });
+
   it('the members list shows each credential and badge state; badges can be retried', async () => {
     const admin = await newAdmin();
     const m = await member();

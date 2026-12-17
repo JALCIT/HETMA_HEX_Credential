@@ -140,7 +140,7 @@ const typeName = k => names[k] || `HEx ${k.charAt(0).toUpperCase()}${k.slice(1)}
 
 // ---------------------------------------------------------------- members
 async function members(body) {
-  const { rows, types, designations = [] } = await admin.members({ search: state.memberSearch });
+  const { rows, types, designations = [], stats } = await admin.members({ search: state.memberSearch });
   types.forEach(t => { names[t.key] = t.name; });
   const total = rows[0]?.total_count || 0;
   const credCell = r => types.map(t => {
@@ -161,7 +161,14 @@ async function members(body) {
     return on ? pill('verified', `${on} on profile`) : '<span class="fine">—</span>';
   };
   const needsSync = r => r.mighty_member_id && withBadge(r).some(c => c.badge_error || c.badge_desired !== c.badge_awarded);
+  const statCols = stats ? [['Members', stats.members, 'Everyone who has signed in'],
+    ...types.map(t => [t.name, stats.credentials[t.id] || 0, `Members with an active ${t.name}`]),
+    ...designations.map(d => [d.code, stats.avixa[d.id] || 0, d.code === 'CTS' ? 'Members with current CTS proof (including through CTS-D or CTS-I)' : `Members with current ${d.code} proof`])] : [];
   body.innerHTML = `
+    ${statCols.length ? `<div class="table-wrap stats-wrap"><table class="data stats" aria-label="Totals">
+      <thead><tr>${statCols.map(([l, , tip]) => `<th scope="col" title="${esc(tip)}">${esc(l)}</th>`).join('')}</tr></thead>
+      <tbody><tr>${statCols.map(([l, n]) => `<td class="num" data-label="${esc(l)}">${n}</td>`).join('')}</tr></tbody></table></div>
+    <p class="fine">HEx totals count active credentials; AVIXA totals count members whose proof is current. These cover everyone, whatever the search.</p>` : ''}
     <div class="toolbar"><input type="search" id="mb-search" placeholder="Search name or Mighty member ID" aria-label="Search members" value="${esc(state.memberSearch)}"></div>
     <p class="fine">${total} member${total === 1 ? '' : 's'} have signed in. Tier comes from Mighty and refreshes each time they sign in.</p>
     ${rows.length ? `<div class="table-wrap"><table class="data">

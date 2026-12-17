@@ -182,3 +182,11 @@ test('a member suggests a missing course; an admin adds it from Suggestions and 
   await expect(page.locator('.suggest li', { hasText: name })).toContainText('Added');
   await expect(page.locator('#cred-audio')).toContainText(name);
 });
+
+test('the members tab starts with totals', async ({ page }) => {
+  await signInAs(page, 1004);
+  await page.goto('/#/admin/members');
+  const totals = page.getByRole('table', { name: 'Totals' });
+  for (const h of ['Members', 'HEx Basic', 'HEx Networking', 'HEx Audio', 'CTS', 'CTS-D', 'CTS-I', 'ANP']) await expect(totals.getByRole('columnheader', { name: h, exact: true })).toBeVisible();
+  await expect(totals.locator('td').first()).toHaveText(/^[1-9]\d*$/);
+});
