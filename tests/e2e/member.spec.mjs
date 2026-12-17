@@ -107,6 +107,11 @@ test('the directory lists holders by credential, with search and expand/collapse
   await signInAs(page, 1002); // Priya: HEx Basic
   await page.getByRole('link', { name: 'Directory' }).click();
   await expect(page.getByRole('heading', { name: 'Credential directory' })).toBeVisible();
+  const totals = page.getByRole('table', { name: 'Credential totals' });
+  await expect(totals.locator('td')).toHaveCount(7);
+  for (const h of ['HEx Basic', 'HEx Networking', 'HEx Audio', 'CTS', 'CTS-D', 'CTS-I', 'ANP']) await expect(totals.locator(`td[data-label="${h}"]`)).toBeVisible();
+  await expect(totals.locator('td[data-label="Members"]')).toHaveCount(0);
+  await expect(page.getByText(/members? listed/)).toHaveCount(0);
   const basic = page.locator('details[data-section="basic"]');
   await page.getByRole('button', { name: 'Expand all' }).click();
   await expect(basic.getByText('Priya Shah')).toBeVisible();

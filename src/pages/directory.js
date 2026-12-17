@@ -11,17 +11,19 @@ export async function renderDirectory(session) {
   let data;
   try { data = await loadDirectory(); } catch (e) { main.innerHTML = `<div class="notice error">${esc(e.message)}</div>`; return; }
   const { sections } = data;
-  const people = new Set(sections.flatMap(s => s.holders.map(h => h.name))).size;
   main.innerHTML = `
     <section class="card overview">
       <h1>Credential directory</h1>
       <p class="fine">HETMA members who hold each HEx credential, and members with a current AVIXA CTS, CTS-D, CTS-I or ANP. Someone with several credentials appears under each one. Only signed-in HETMA members can see this page.</p>
+      <div class="table-wrap stats-wrap"><table class="data stats" aria-label="Credential totals">
+        <thead><tr>${sections.map(s => `<th scope="col">${esc(s.name)}</th>`).join('')}</tr></thead>
+        <tbody><tr>${sections.map(s => `<td class="num" data-label="${esc(s.name)}">${s.holders.length}</td>`).join('')}</tr></tbody></table></div>
       <div class="dir-tools">
         <input type="search" id="dir-search" placeholder="Search for a member" aria-label="Search for a member">
         <button class="btn small ghost" type="button" id="dir-open">Expand all</button>
         <button class="btn small ghost" type="button" id="dir-close">Collapse all</button>
       </div>
-      <p class="fine" id="dir-count" aria-live="polite">${people} member${people === 1 ? '' : 's'} listed.</p>
+      <p class="fine" id="dir-count" aria-live="polite"></p>
     </section>
     ${sections.map(s => {
       const img = s.kind === 'hex' ? badgeSrc(s.key) : avixaBadgeSrc(s.key);
@@ -52,6 +54,6 @@ export async function renderDirectory(session) {
       d.hidden = Boolean(q) && n === 0;
       if (q) d.open = n > 0;
     }
-    count.textContent = q ? (found.size ? `${found.size} member${found.size === 1 ? '' : 's'} match “${e.target.value.trim()}”.` : `No members match “${e.target.value.trim()}”.`) : `${people} member${people === 1 ? '' : 's'} listed.`;
+    count.textContent = q ? (found.size ? `${found.size} member${found.size === 1 ? '' : 's'} match “${e.target.value.trim()}”.` : `No members match “${e.target.value.trim()}”.`) : '';
   });
 }
