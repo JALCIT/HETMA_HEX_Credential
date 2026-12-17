@@ -604,7 +604,8 @@ async function suggestions(body) {
           ${x.status === 'declined' && x.review_note ? `<div class="fine">“${esc(x.review_note)}”</div>` : ''}
           ${x.reviewer_name && x.status !== 'new' ? `<div class="fine">by ${esc(x.reviewer_name)}</div>` : ''}</td>
         <td class="nowrap">${x.status === 'new' ? `<button class="btn small primary" type="button" data-sg-add="${esc(x.id)}">Add course</button> <button class="btn small" type="button" data-sg-decline="${esc(x.id)}">Not adding</button>`
-          : x.status === 'declined' ? `<button class="btn small ghost" type="button" data-sg-reopen="${esc(x.id)}">Reopen</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="5" class="fine">No suggestions here.</td></tr>'}</tbody></table></div>`;
+          : x.status === 'declined' ? `<button class="btn small ghost" type="button" data-sg-reopen="${esc(x.id)}">Reopen</button>` : ''}
+          <button class="btn small ghost" type="button" data-sg-delete="${esc(x.id)}" aria-label="Delete suggestion ${esc(x.name)}">Delete</button></td></tr>`; }).join('') || '<tr><td colspan="5" class="fine">No suggestions here.</td></tr>'}</tbody></table></div>`;
   const reload = () => suggestions(body);
   const row = id => r.rows.find(x => x.id === id);
   body.querySelectorAll('[data-sf]').forEach(b => b.addEventListener('click', () => { state.suggestFilter = b.dataset.sf; reload(); }));
@@ -616,6 +617,14 @@ async function suggestions(body) {
       notes: [`Suggested by ${x.full_name || 'a member'}.`, x.cost ? `Cost: ${x.cost}.` : '', x.notes ? `“${x.notes}”` : ''].filter(Boolean).join(' ').slice(0, 1000),
       roles: x.credential_type_id && x.role ? { [x.credential_type_id]: x.role } : {},
     });
+  }));
+  body.querySelectorAll('[data-sg-delete]').forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Click again to delete'; b.removeAttribute('aria-label'); b.classList.add('danger'); return; }
+    busy(b, async () => {
+      const res = await admin.deleteSuggestion(b.dataset.sgDelete);
+      if (!res.ok) return toast(res.message, 'error');
+      toast('Suggestion deleted.'); reload();
+    }, 'Deleting…');
   }));
   body.querySelectorAll('[data-sg-reopen]').forEach(b => b.addEventListener('click', () => busy(b, async () => {
     const res = await admin.reviewSuggestion(b.dataset.sgReopen, 'new');
@@ -691,7 +700,7 @@ const ACTION = {
   add_coverage: 'AVIXA coverage added', remove_coverage: 'AVIXA coverage removed',
   add_implies: '“Also counts as” added', remove_implies: '“Also counts as” removed',
   set_avixa_grants: 'Changed what an AVIXA credential meets', update_designations: 'Changed an AVIXA badge',
-  review_suggestion: 'Reviewed a course suggestion',
+  review_suggestion: 'Reviewed a course suggestion', delete_suggestion: 'Deleted a course suggestion',
   insert_providers: 'Added a provider', update_providers: 'Edited a provider', delete_providers: 'Deleted a provider',
 };
 async function audit(body) {
@@ -717,6 +726,7 @@ async function audit(body) {
       case 'add_coverage': case 'remove_coverage': return esc(`${desigCode(d.designation_id)} · ${courseName(d.course_id)}`);
       case 'add_implies': case 'remove_implies': return esc(`${courseName(d.course_id)} → ${courseName(d.implied_course_id)}`);
       case 'update_credential_types': case 'update_courses': case 'update_providers': return esc(`${d.name ? `${d.name}: ` : ''}${changed(d)}`);
+      case 'delete_suggestion': return esc(d.name || '');
       case 'review_suggestion': return esc(`${d.name}: ${({ added: 'added', declined: 'not added', new: 'reopened' })[d.status] || d.status}${d.note ? ` (“${d.note}”)` : ''}`);
       case 'set_role': return `${esc(d.from || 'none')} → ${esc(d.to || 'none')}`;
       default: return typeof d.name === 'string' ? esc(d.name) : d.reason ? `“${esc(d.reason)}”` : '';

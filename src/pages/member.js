@@ -1,6 +1,6 @@
 // Member dashboard: progress on each HEx credential (core courses and electives), AVIXA
 // credentials that cover courses, uploads, and links to earned credentials.
-import { loadMe, submitCertificate, fileUrl, suggestCourse } from '../api.js';
+import { loadMe, submitCertificate, fileUrl, suggestCourse, withdrawSuggestion } from '../api.js';
 import { shell } from '../shell.js';
 import { esc, icon, toast, openModal, closeModal, busy, safeUrl } from '../lib/dom.js';
 import { openFile } from '../lib/open.js';
@@ -75,9 +75,16 @@ function draw(page, me, params, openKey) {
         <span class="row-name">${courseLine({ name: x.name, url: x.url })}</span>
         <span class="meta">Suggested ${fmtDate(x.created_at)}</span>
         ${x.status === 'declined' && x.review_note ? `<div class="reason"><b>HETMA’s note:</b> ${esc(x.review_note)}</div>` : ''}</div>
-        <div class="row-actions">${SUGGEST_CHIP[x.status] || ''}</div></li>`).join('')}</ul>` : ''}
+        <div class="row-actions">${SUGGEST_CHIP[x.status] || ''}${x.status === 'new' ? `<button class="btn small ghost" type="button" data-withdraw="${esc(x.id)}" aria-label="Withdraw ${esc(x.name)}">Withdraw</button>` : ''}</div></li>`).join('')}</ul>` : ''}
     </section>`;
   page.querySelector('#suggest').addEventListener('click', () => openSuggest(credentials, () => refresh(page, null)));
+  page.querySelectorAll('[data-withdraw]').forEach(b => b.addEventListener('click', () => busy(b, async () => {
+    try {
+      const r = await withdrawSuggestion(b.dataset.withdraw);
+      if (!r.ok) return toast(r.message, 'error');
+      toast('Suggestion withdrawn.'); refresh(page, null);
+    } catch (err) { toast(err.message, 'error'); }
+  }, 'Withdrawing…')));
 
   page.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', async () => {
     const url = b.dataset.copy;

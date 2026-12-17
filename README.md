@@ -30,7 +30,7 @@ A credential is **active** when every core course is done (the course itself, a 
 - `#/admin/uploads`: filter (Not checked / Verified / Revoked / All), search, **Random spot-check**, review dialog (open file, verify, revoke with reason, restore, pause uploads)
 - `#/admin/members`: tier, uploads, each credential's status and Mighty badges, retry badges, pause uploads
 - `#/admin/credentials`: per credential, move courses between **core** and **elective** (or remove/add them), set the courses **accepted instead** of a core course, click a course's **AVIXA** cell to pick which of CTS / CTS-D / CTS-I / ANP cover it, electives needed, prerequisite, and (super admins) the Mighty badge ID
-- `#/admin/suggestions`: courses members suggested from the bottom of their page ("Notice a valuable course missing?"): website, name, provider, cost, track and core/elective. **Add course** opens the course form filled in and links it; **Not adding** leaves a note the member sees.
+- `#/admin/suggestions`: courses members suggested from the bottom of their page ("Notice a valuable course missing?"): website, name, provider, cost, track and core/elective. **Add course** opens the course form filled in and links it; **Not adding** leaves a note the member sees; **Delete** removes a suggestion (audited). Members see only their own suggestions and can withdraw one while it's under review.
 - `#/admin/courses`: add and edit courses and providers, where each course counts, and which AVIXA credentials cover it; (super admins) delete. Courses with uploads are hidden instead of deleted. Every change re-checks all credentials and updates Mighty badges
 - `#/admin/team`: super admins add or remove admins
 - `#/admin/audit`: every staff action and setup change
@@ -60,7 +60,7 @@ npm run stack:stop
 
 ```bash
 npm test                  # unit: credential rules, course status, file checks, PKCE, cookies, tier mapping
-npm run stack:start && npm run test:integration   # 56 tests against the real Worker
+npm run stack:start && npm run test:integration   # 57 tests against the real Worker
 npm run stack:start && npm run test:e2e           # 10 Playwright tests, phone + desktop (set CHROMIUM_PATH if needed)
 ```
 

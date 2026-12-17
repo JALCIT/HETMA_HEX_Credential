@@ -619,6 +619,24 @@ describe('course suggestions', () => {
   });
 });
 
+describe('removing course suggestions', () => {
+  it('members withdraw their own while under review; admins delete any (audited); others can’t', async () => {
+    const m = await member(), other = await member(), admin = await newAdmin();
+    const add = async () => (await m.post('/api/suggestions', { name: `Test ${uuid()}`, url: 'https://example.org/t' })).data.id;
+    const a = await add(), b = await add();
+    expect((await other.del(`/api/suggestions/${a}`)).status).toBe(404); // not theirs
+    expect((await other.del(`/api/admin/suggestions/${a}`)).status).toBe(403);
+    expect((await m.del(`/api/suggestions/${a}`)).data).toMatchObject({ ok: true });
+    expect(await sql('select 1 from course_suggestions where id = ?', [a])).toHaveLength(0);
+    await admin.post(`/api/admin/suggestions/${b}/review`, { status: 'declined' });
+    expect((await m.del(`/api/suggestions/${b}`)).data).toMatchObject({ error: 'reviewed' });
+    expect((await admin.del(`/api/admin/suggestions/${b}`)).data).toMatchObject({ ok: true });
+    expect((await admin.del(`/api/admin/suggestions/${b}`)).data).toMatchObject({ error: 'not_found' });
+    expect((await m.get('/api/me')).data.suggestions).toEqual([]);
+    expect(await sql("select target_id from audit_log where actor = ? and action = 'delete_suggestion'", [admin.id])).toEqual([{ target_id: b }]);
+  });
+});
+
 describe('audit log', () => {
   it('lists the latest staff actions with names, for staff only', async () => {
     const admin = await newAdmin();

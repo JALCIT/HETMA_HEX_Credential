@@ -147,3 +147,12 @@ export async function suggestCourse(req, env, ctx, user) {
                         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, user.id, v.name, v.url, v.provider, v.cost, v.credential_type_id, v.role, v.notes, now()).run();
   return json({ ok: true, id });
 }
+
+/** DELETE /api/suggestions/:id — a member withdraws their own suggestion while it's still under review. */
+export async function withdrawSuggestion(req, env, ctx, user, { id }) {
+  const s = isUuid(id) ? await env.DB.prepare('select status from course_suggestions where id = ? and user_id = ?').bind(id, user.id).first() : null;
+  if (!s) return notFound();
+  if (s.status !== 'new') return fail('reviewed', 'HETMA has already reviewed this suggestion, so it can’t be withdrawn.');
+  await env.DB.prepare('delete from course_suggestions where id = ? and user_id = ?').bind(id, user.id).run();
+  return json({ ok: true });
+}

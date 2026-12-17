@@ -181,6 +181,13 @@ test('a member suggests a missing course; an admin adds it from Suggestions and 
   await page.reload();
   await expect(page.locator('.suggest li', { hasText: name })).toContainText('Added');
   await expect(page.locator('#cred-audio')).toContainText(name);
+  // An admin can delete a suggestion (here, the one just handled); the course itself stays.
+  await staff.locator('tr', { hasText: name }).getByRole('button', { name: /Delete suggestion/ }).click();
+  await staff.getByRole('button', { name: 'Click again to delete' }).click();
+  await expect(staff.getByText('Suggestion deleted.')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('.suggest li', { hasText: name })).toHaveCount(0);
+  await expect(page.locator('#cred-audio')).toContainText(name);
 });
 
 test('the members tab starts with totals', async ({ page }) => {

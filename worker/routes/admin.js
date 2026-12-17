@@ -573,3 +573,14 @@ export async function reviewSuggestion(req, env, ctx, user, { id }) {
   ]);
   return json({ ok: true });
 }
+
+/** DELETE /api/admin/suggestions/:id — removes a suggestion (tests, spam, duplicates). Audited. A course added from it stays. */
+export async function deleteSuggestion(req, env, ctx, user, { id }) {
+  const s = isUuid(id) ? await env.DB.prepare('select id, user_id, name, status from course_suggestions where id = ?').bind(id).first() : null;
+  if (!s) return fail('not_found', 'That suggestion no longer exists.');
+  await env.DB.batch([
+    env.DB.prepare('delete from course_suggestions where id = ?').bind(id),
+    auditStmt(env.DB, { actor: user.id, action: 'delete_suggestion', targetUser: s.user_id, targetType: 'course_suggestions', targetId: id, details: { name: s.name, status: s.status } }),
+  ]);
+  return json({ ok: true });
+}
